@@ -48,6 +48,9 @@ When adding new words, you add them only into the `words_to_learn` tab. New word
 
 Don't run the app on two computers at the same time: each one saves its whole list, so the one that saves last wins.
 
+### Example word lists
+The `data` folder of this project holds a small German–Slovak example as two CSV files, `words_to_learn.csv` and `words_to_learn_all.csv`, with the same three columns separated by `;`. The app itself does not read them: they are an offline example of the format, and a quick way to fill a new language file. To use one, open your new `flash_*` Google Sheet, choose *File → Import → Upload*, pick `data/words_to_learn.csv`, select *Insert new sheet(s)* and set the separator to *Custom* `;`. Then rename the new tab to `words_to_learn`.
+
 # Installation and Setup
 ## Python
 - Download the entire project code to your computer (or `git clone` it).
@@ -62,7 +65,7 @@ The app logs in to Google with a *service account*: a robot user with a key file
 2. Under *APIs & Services → Library*, enable the **Google Sheets API** and the **Google Drive API**. The Drive API is what lets the app find your `flash_*` files.
 3. Under *IAM & Admin → Service Accounts*, create a service account (it needs no roles). Open it, go to *Keys → Add key → Create new key → JSON* and download the file.
 4. Rename the file to `service_account.json` and put it next to `main.py` on every computer that runs the app. Keep it private: anyone who has it can edit your word lists. It is listed in `.gitignore`, so git will not commit it.
-5. Create a Google Sheet per language, for example `flash_german`, with a `words_to_learn` tab as described above.
+5. Create a Google Sheet per language, for example `flash_german`, with a `words_to_learn` tab as described above (or import the example from the `data` folder, see *Example word lists*).
 6. Share each file with the service account's e-mail address as **Editor**. You find the address on the service account's page, or in the key file as `client_email`; it ends in `iam.gserviceaccount.com`. Tip: put all `flash_*` files into one Drive folder and share the folder instead, then every new language file in it works right away.
 
 # Tests
