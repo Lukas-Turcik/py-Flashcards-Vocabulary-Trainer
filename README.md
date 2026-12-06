@@ -31,8 +31,8 @@ When adding new words, you add them only into the file 'words_to_learn.csv.' The
 
 # Installation and Setup
 - Download the entire project code to your computer and unzip files locally.
-- Install the following packages that are not part of the standard Python installation if you don't have them yet:
-    - pip install pandas
+- Install the packages that are not part of the standard Python installation (currently only pandas) if you don't have them yet:
+    - pip install -r requirements.txt
 - You populate the file 'words_to_learn.csv' with the words you would like to learn.
 - You can setup the flip time in seconds in the following constant in the 'main.py' file: FLIP_TIME_IN_SECONDS = 5.
 - run `main.py` with Python.

@@ -1,0 +1,8 @@
+# Third-party packages required by main.py.
+# Install with: pip install -r requirements.txt
+#
+# os, random and tkinter come with Python. On Windows and macOS tkinter is
+# part of the standard installer; on Linux install it via your package
+# manager (e.g. sudo apt install python3-tk).
+
+pandas>=2.0
