@@ -36,6 +36,14 @@ foreign = ""
 translation = ""
 chosen_level = ""
 
+def show_empty_state():
+    """Show a final card instead of crashing when no words are left to learn."""
+    canvas.itemconfig(canvas_image, image=front_img)
+    canvas.itemconfig(title, text="No words left to learn", fill="black")
+    canvas.itemconfig(word, text="Well done!", fill="black")
+    right_button.config(state="disabled")
+    wrong_button.config(state="disabled")
+
 def get_word():
     global foreign
     global translation
@@ -45,14 +53,19 @@ def get_word():
     rebuild_nested_dict()
     available_levels = sorted(nested_dict.keys())
     window.after_cancel(flip_timer)
+    if not available_levels:
+        show_empty_state()
+        return
+
     if level() == "all" or level() == "Choose a level/all":
         chosen_level = random.choice(available_levels)
-	    # chosen_level = 1
+    elif int(level()) in available_levels:
+        chosen_level = int(level())
     else:
-        if int(level()) not in available_levels:
-            messagebox.showwarning("Warning", f"The chosen level {int(level())} does not exist in your file.\nThe app will continue with the current level.\nPlease choose an existing level from the dropdown.")
-        else:    
-            chosen_level = int(level())
+        # Either the level has never been in the file, or its last word has just been learned.
+        if chosen_level not in available_levels:
+            chosen_level = random.choice(available_levels)
+        messagebox.showwarning("Warning", f"There are no words left for level {int(level())} in your file.\nThe app will continue with level {int(chosen_level)}.\nPlease choose an existing level from the dropdown.")
 
     count = len(nested_dict[chosen_level])
     print(f"Count of dict: {count}")
