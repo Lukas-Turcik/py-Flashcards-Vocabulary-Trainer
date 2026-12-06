@@ -6,3 +6,4 @@
 # manager (e.g. sudo apt install python3-tk).
 
 pandas>=2.0
+gspread>=6.0

@@ -1,0 +1,4 @@
+# Google key of the app's service account: anyone who has it can edit your word lists
+service_account.json
+
+__pycache__/
