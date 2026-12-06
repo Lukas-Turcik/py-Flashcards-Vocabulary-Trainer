@@ -8,7 +8,7 @@ import random
 
 import pandas as pd
 
-UNIQUE_COL = "foreign"
+KEY_COLS = ["foreign", "level"]  # a word is identified by its spelling *and* its level
 ALL_PATH = "data/words_to_learn_all.csv"
 LEARN_PATH = "data/words_to_learn.csv"
 FLIP_TIME_IN_SECONDS = 5
@@ -94,36 +94,59 @@ dropdown.grid(row=0,column=0,columnspan=2)
 
 
 # ---------------------------- New flash Card ------------------------------- #
-df_all = pd.read_csv(ALL_PATH, sep=";")
+def read_words(path):
+    """Read a words file. A file that does not exist yet counts as empty."""
+    if os.path.exists(path):
+        return pd.read_csv(path, sep=";")
+    return pd.DataFrame({"foreign": pd.Series(dtype="object"),
+                         "translation": pd.Series(dtype="object"),
+                         "level": pd.Series(dtype="int64")})
 
+def write_words(df, path):
+    """Write a words file, keeping the level column a plain integer."""
+    df = df.copy()
+    df["level"] = df["level"].astype(int)
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    df.to_csv(path, index=False, sep=";")
+
+df_all = read_words(ALL_PATH)
+df_learn = read_words(LEARN_PATH)
+
+# Neither file has to exist yet: on a fresh setup you only create
+# words_to_learn.csv by hand, and words_to_learn_all.csv is filled from it
+# by sync_to_all() below.
 if not os.path.exists(LEARN_PATH):
-    df_all["level"] = df_all["level"].astype(int)
-    df_all.to_csv(LEARN_PATH,index=False,sep=";")
+    df_learn = df_all.copy()
+    write_words(df_learn, LEARN_PATH)
+if not os.path.exists(ALL_PATH):
+    write_words(df_all, ALL_PATH)
 
-df_learn = pd.read_csv(LEARN_PATH, sep=";")
+def keys_of(df):
+    """The (foreign, level) pairs of a words table, as a set."""
+    return set(map(tuple, df[KEY_COLS].to_numpy()))
 
 def sync_to_all():
     """
-    Add any missing rows (by UNIQUE_COL) from 'words_to_learn.csv' (df_learn)
+    Add any missing rows (by KEY_COLS) from 'words_to_learn.csv' (df_learn)
     to 'words_to_learn_all.csv' (df_all). Updates both the CSV file and memory.
     Returns the number of rows added to df_all.
     """
     global df_all, df_learn
 
     # Identify rows in df_learn that are not yet in df_all
-    missing = df_learn[~df_learn[UNIQUE_COL].isin(df_all[UNIQUE_COL])]
+    known = keys_of(df_all)
+    missing = df_learn[[key not in known for key in map(tuple, df_learn[KEY_COLS].to_numpy())]].copy()
 
     if not missing.empty:
-        # Append missing rows to the all-words file
-        missing["level"] = missing["level"].astype(int)
-        missing.to_csv(ALL_PATH, mode="a", index=False, header=False, sep=";")
         # Update df_all in memory
-        df_all = pd.concat([df_all, missing], ignore_index=True)
-        # Deduplicate by the unique column
-        df_all = df_all.drop_duplicates(subset=[UNIQUE_COL]).reset_index(drop=True)
-        # Save the cleaned result back to disk
-        df_all["level"] = df_all["level"].astype(int)
-        df_all.to_csv(ALL_PATH, index=False, sep=";")
+        if df_all.empty:
+            df_all = missing.reset_index(drop=True)
+        else:
+            df_all = pd.concat([df_all, missing], ignore_index=True)
+        # Deduplicate on the same key
+        df_all = df_all.drop_duplicates(subset=KEY_COLS).reset_index(drop=True)
+        # Save the result back to disk
+        write_words(df_all, ALL_PATH)
         print(f"✅ Synced {len(missing)} new item(s) from words_to_learn → words_to_learn_all.")
     else:
         print("ℹ️ No new words to sync — both files are up to date.")
@@ -135,15 +158,17 @@ sync_to_all()
 def remove_word():
     global df_learn
     global foreign
-    print(f"removed word: {foreign}")
-    df_learn = df_learn[df_learn['foreign'] != foreign]
-    df_learn["level"] = df_learn["level"].astype(int)
-    df_learn.to_csv(LEARN_PATH, index=False, sep=";")
+    print(f"removed word: {foreign} (level {chosen_level})")
+    # Drop this word at this level only: the same word may be listed at
+    # another level with another meaning.
+    keep = (df_learn["foreign"] != foreign) | (df_learn["level"] != chosen_level)
+    df_learn = df_learn[keep].copy()
+    write_words(df_learn, LEARN_PATH)
     get_word()
 
 def rebuild_nested_dict():
     global nested_dict, df_learn
-    df_learn = pd.read_csv(LEARN_PATH, sep=";")
+    df_learn = read_words(LEARN_PATH)
     nested_dict = {}
 
     for foreign, translation in df_learn.groupby('level'):
