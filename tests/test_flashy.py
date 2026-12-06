@@ -245,7 +245,7 @@ def test_finds_only_flash_files_sorted():
                     book("flash_english", ["cat;macka;1"]), book("notes flash_x", ["a;b;1"]))
     assert list(app["languages"]) == ["english", "german"], list(app["languages"])
     assert app["selected_language"].get() == "english"
-    assert card(app) == ("Foreign word (1)", "cat"), card(app)
+    assert card(app) == ("Foreign (1)", "cat"), card(app)
 
 
 def test_two_files_same_name_both_listed():
@@ -364,7 +364,7 @@ def test_learning_last_word_then_switch_language():
     assert card(app) == ("No words left to learn", "Well done!"), card(app)
     assert str(app["right_button"]["state"]) == "disabled"
     app["load_language"]("english")
-    assert card(app) == ("Foreign word (2)", "cat"), card(app)
+    assert card(app) == ("Foreign (2)", "cat"), card(app)
     assert str(app["right_button"]["state"]) == "normal"
     assert str(app["wrong_button"]["state"]) == "normal"
 
@@ -403,7 +403,7 @@ def test_group_list_numbers_then_text():
 def test_choosing_a_group_shows_its_card_now():
     app = start_app(book("flash_german", GROUPS))
     app["choose_group"]("animals")
-    assert card(app)[0] == "Foreign word (animals)", card(app)
+    assert card(app)[0] == "Foreign (animals)", card(app)
     assert card(app)[1] in ("cat", "dog"), card(app)
     app["flip_card"]()
     assert card(app)[0] == "Translation (animals)", card(app)
@@ -439,7 +439,7 @@ def test_scope_all_words_uses_archive_tab():
     set_scope(app, "All Words")
     assert group_menu(app) == ["(all)", "1", "2", "animals"], group_menu(app)
     app["choose_group"]("animals")
-    assert card(app) == ("Foreign word (animals)", "cat"), card(app)
+    assert card(app) == ("Foreign (animals)", "cat"), card(app)
 
 
 def test_ok_in_all_words_deletes_nothing():
@@ -474,7 +474,7 @@ def test_all_learned_then_review_all_words():
     assert card(app) == ("No words left to learn", "Well done!"), card(app)
     assert group_menu(app) == ["(all)"], group_menu(app)
     set_scope(app, "All Words")
-    assert card(app) == ("Foreign word (1)", "eins"), card(app)
+    assert card(app) == ("Foreign (1)", "eins"), card(app)
     assert str(app["right_button"]["state"]) == "normal"
 
 
@@ -546,11 +546,11 @@ def test_learned_word_comes_back_after_review():
     app["remove_word"]()                       # learned
     assert g.tab("words_to_learn").words() == []
     set_scope(app, "All Words")
-    assert card(app) == ("Foreign word (1)", "eins"), card(app)
+    assert card(app) == ("Foreign (1)", "eins"), card(app)
     app["wrong_answer"]()                      # forgotten again
     assert g.tab("words_to_learn").words() == ["eins;one;1"], g.tab("words_to_learn").words()
     set_scope(app, "Words to Learn")
-    assert card(app) == ("Foreign word (1)", "eins"), card(app)
+    assert card(app) == ("Foreign (1)", "eins"), card(app)
     assert str(app["right_button"]["state"]) == "normal"
 
 
@@ -589,7 +589,7 @@ def test_starts_stopped_and_never_turns_by_itself():
     assert app["selected_timer"].get() == "Stopped"
     assert app["selected_direction"].get() == "Foreign -> Translation"
     pump(app, 1.3)
-    assert card(app) == ("Foreign word (2)", "zwei"), card(app)
+    assert card(app) == ("Foreign (2)", "zwei"), card(app)
     assert countdown_text(app) == ""
 
 
@@ -599,7 +599,7 @@ def test_timer_counts_down_and_turns_card():
     assert countdown_text(app) == "2", countdown_text(app)
     pump(app, 1.3)
     assert countdown_text(app) == "1", countdown_text(app)
-    assert card(app)[0] == "Foreign word (2)"
+    assert card(app)[0] == "Foreign (2)"
     pump(app, 1.2)
     assert card(app) == ("Translation (2)", "two"), card(app)
     assert countdown_text(app) == ""
@@ -611,7 +611,7 @@ def test_stopping_the_timer_mid_countdown():
     set_timer(app, "Stopped")
     assert countdown_text(app) == ""
     pump(app, 1.4)
-    assert card(app)[0] == "Foreign word (2)", card(app)
+    assert card(app)[0] == "Foreign (2)", card(app)
 
 
 def test_new_card_restarts_countdown():
@@ -641,7 +641,7 @@ def test_click_turns_card_both_ways_and_stops_countdown():
     assert card(app) == ("Translation (2)", "two"), card(app)
     assert countdown_text(app) == "" and app["countdown_job"] is None
     app["turn_card"]()
-    assert card(app) == ("Foreign word (2)", "zwei"), card(app)
+    assert card(app) == ("Foreign (2)", "zwei"), card(app)
     assert countdown_text(app) == ""         # turning back does not restart it
 
 
@@ -659,7 +659,7 @@ def test_reverse_direction():
     set_direction(app, "Translation -> Foreign")
     assert card(app) == ("Translation (2)", "two"), card(app)
     app["flip_card"]()
-    assert card(app) == ("Foreign word (2)", "zwei"), card(app)
+    assert card(app) == ("Foreign (2)", "zwei"), card(app)
     app["wrong_answer"]()
     assert card(app) == ("Translation (2)", "two"), card(app)
 
@@ -701,7 +701,7 @@ def note_text(app):
 
 def test_bracket_text_on_its_own_line_both_sides():
     app = start_app(book("flash_english", ["to hate (I hate pink);nenavidiet (nenavidim ruzovu);Unit 1"]))
-    assert card(app) == ("Foreign word (Unit 1)", "to hate"), card(app)
+    assert card(app) == ("Foreign (Unit 1)", "to hate"), card(app)
     assert note_text(app) == "(I hate pink)", note_text(app)
     app["flip_card"]()
     assert card(app) == ("Translation (Unit 1)", "nenavidiet"), card(app)

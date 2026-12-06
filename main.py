@@ -77,7 +77,7 @@ countdown_job = None  # the pending one-second step of the countdown
 
 def card_sides():
     """(title, text) of the side shown first and of the side shown second."""
-    foreign_side = (f"Foreign word ({chosen_level})", foreign)
+    foreign_side = (f"Foreign ({chosen_level})", foreign)
     translation_side = (f"Translation ({chosen_level})", translation)
     if direction() == DIRECTIONS[0]:
         return foreign_side, translation_side
