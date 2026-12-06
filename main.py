@@ -3,6 +3,7 @@ BACKGROUND_COLOR = "#B1DDC6"
 import os
 import re
 from tkinter import *
+from tkinter import font as tkfont
 from tkinter import messagebox
 
 import random
@@ -19,62 +20,176 @@ SCOPES = {"Words to Learn": LEARN_SHEET, "All Words": ALL_SHEET}  # Scope dropdo
 ALL_GROUPS = "(all)"              # Level/Group choice that mixes every level and group
 COLUMNS = ["foreign", "translation", "level"]
 KEY_COLS = ["foreign", "level"]  # a word is identified by its spelling *and* its level/group
-FLIP_TIME_IN_SECONDS = 5
+DIRECTIONS = ["Foreign -> Translation", "Translation -> Foreign"]  # which side the card shows first
+TIMER_STOPPED = "Stopped"
+TIMER_OPTIONS = [TIMER_STOPPED] + [str(seconds) for seconds in range(1, 16)]  # Time in Seconds dropdown
+COUNTDOWN_COLOR = "#3A7D63"
+TITLE_FONT = ("Ariel",22,"italic")
+WORD_FONT = ("Ariel",30,"bold")
+NOTE_FONT = ("Ariel",24,"bold")   # the part of a word in brackets: a bit smaller than the word
+COUNTDOWN_FONT = ("Ariel",22,"bold")
+IMAGE_SCALE = (3, 4)  # show the card and button pictures at 3/4 of their size, so the window fits a laptop screen
 
 # ---------------------------- UI SETUP ------------------------------- #
 window = Tk()
 window.title("Flashy")
-window.config(padx=50, pady=50,bg=BACKGROUND_COLOR)
-# window.config(width=900, height=626)
-controls = Frame(window, bg=BACKGROUND_COLOR)
-controls.grid(row=0, column=0, columnspan=2, pady=(0, 10))
-canvas = Canvas(height=526, width=800)
-front_img = PhotoImage(file=os.path.join(BASE_DIR, "images", "card_front.png"))
-back_img = PhotoImage(file=os.path.join(BASE_DIR, "images", "card_back.png"))
-canvas_image = canvas.create_image(400, 263, image=front_img)
-title = canvas.create_text(400,150,text="Title",font=("Ariel",30,"italic"))
-word = canvas.create_text(400,263,text="Word",font=("Ariel",40,"bold"))
-canvas.config(bg=BACKGROUND_COLOR, highlightthickness=0)
-canvas.grid(row=1, column=0,columnspan = 2)
+window.config(padx=25, pady=20,bg=BACKGROUND_COLOR)
+controls = Frame(window, bg=BACKGROUND_COLOR)       # Source File, Scope, Level/Group
+controls.grid(row=0, column=0, columnspan=2)
+card_controls = Frame(window, bg=BACKGROUND_COLOR)  # Direction, Time in Seconds
+card_controls.grid(row=1, column=0, columnspan=2, pady=(5, 10))
+def load_image(name):
+    """A picture from the images folder, shrunk by IMAGE_SCALE."""
+    zoom, shrink = IMAGE_SCALE
+    return PhotoImage(file=os.path.join(BASE_DIR, "images", name)).zoom(zoom).subsample(shrink)
 
-def add_control(column, label, variable, options, command):
-    """A label with a dropdown below it, in the row above the card."""
-    Label(controls, text=label, font=("Ariel",12), bg=BACKGROUND_COLOR).grid(row=0, column=column, sticky="w", padx=10)
-    dropdown = OptionMenu(controls, variable, *options, command=command)
-    dropdown.config(font=("Ariel",14,"bold"), width=16)
+front_img = load_image("card_front.png")
+back_img = load_image("card_back.png")
+CARD_WIDTH, CARD_HEIGHT = front_img.width(), front_img.height()
+TEXT_WIDTH = CARD_WIDTH - 80  # longer text wraps onto the next line
+canvas = Canvas(height=CARD_HEIGHT, width=CARD_WIDTH)
+canvas_image = canvas.create_image(CARD_WIDTH // 2, CARD_HEIGHT // 2, image=front_img)
+# title, word and bracket text are stacked from the top down by stack_card_text()
+title = canvas.create_text(CARD_WIDTH // 2, 0, text="", font=TITLE_FONT, width=TEXT_WIDTH, justify="center", anchor="n")
+word = canvas.create_text(CARD_WIDTH // 2, 0, text="", font=WORD_FONT, width=TEXT_WIDTH, justify="center", anchor="n")
+note = canvas.create_text(CARD_WIDTH // 2, 0, text="", font=NOTE_FONT, width=TEXT_WIDTH, justify="center", anchor="n")
+countdown = canvas.create_text(CARD_WIDTH // 2, int(CARD_HEIGHT * 0.14), text="", font=COUNTDOWN_FONT,
+                               fill=COUNTDOWN_COLOR)
+BLANK_ROW = tkfont.Font(font=TITLE_FONT).metrics("linespace")  # the empty row between title, word and bracket text
+TEXT_TOP = int(CARD_HEIGHT * 0.14) + tkfont.Font(font=COUNTDOWN_FONT).metrics("linespace")  # stay below the countdown
+canvas.config(bg=BACKGROUND_COLOR, highlightthickness=0)
+canvas.grid(row=2, column=0,columnspan = 2)
+canvas.bind("<Button-1>", lambda event: turn_card())  # a click on the card turns it over
+
+def add_control(frame, column, label, variable, options, command, width=16):
+    """A label with a dropdown below it, in one of the rows above the card."""
+    Label(frame, text=label, font=("Ariel",10), bg=BACKGROUND_COLOR).grid(row=0, column=column, sticky="w", padx=10)
+    dropdown = OptionMenu(frame, variable, *options, command=command)
+    dropdown.config(font=("Ariel",12,"bold"), width=width)
     dropdown.grid(row=1, column=column, padx=10)
     return dropdown
-
-def flip_card():
-    canvas.itemconfig(canvas_image, image=back_img)
-    canvas.itemconfig(word, text=translation, fill="white")
-    canvas.itemconfig(title, text=f"Translation ({chosen_level})", fill="white")
 
 foreign = ""
 translation = ""
 chosen_level = ""
+card_side = None      # "front", "back", or None while no word is on the card
+countdown_job = None  # the pending one-second step of the countdown
+
+def card_sides():
+    """(title, text) of the side shown first and of the side shown second."""
+    foreign_side = (f"Foreign word ({chosen_level})", foreign)
+    translation_side = (f"Translation ({chosen_level})", translation)
+    if direction() == DIRECTIONS[0]:
+        return foreign_side, translation_side
+    return translation_side, foreign_side
+
+def split_brackets(text):
+    """
+    'economy (The economy is the world of money)' -> ('economy', '(The economy is the world of money)').
+    Several brackets each get a line of their own.
+    """
+    main, bracket, rest = text.partition("(")
+    if not bracket or not main.strip():
+        return text.strip(), ""
+    return main.strip(), re.sub(r"\s*\(", "\n(", bracket + rest).strip()
+
+def set_card_text(title_text, word_text, color):
+    """Write title, word and its bracket text on the card."""
+    main_text, note_text = split_brackets(word_text)
+    for item, text in ((title, title_text), (word, main_text), (note, note_text)):
+        canvas.itemconfig(item, text=text, fill=color)
+    stack_card_text()
+
+def stack_card_text():
+    """Stack title, word and bracket text in the middle of the card, with a blank row between them."""
+    parts = [item for item in (title, word, note) if canvas.itemcget(item, "text")]
+    heights = [canvas.bbox(item)[3] - canvas.bbox(item)[1] for item in parts]
+    total = sum(heights) + BLANK_ROW * (len(parts) - 1)
+    top = max(CARD_HEIGHT // 2 - total // 2, TEXT_TOP)
+    for item, height in zip(parts, heights):
+        canvas.coords(item, CARD_WIDTH // 2, top)
+        top += height + BLANK_ROW
+
+def draw_side(side):
+    """Draw one side of the current word: 'front' (white card) or 'back' (green card)."""
+    global card_side
+    first, second = card_sides()
+    title_text, word_text = first if side == "front" else second
+    color = "black" if side == "front" else "white"
+    canvas.itemconfig(canvas_image, image=front_img if side == "front" else back_img)
+    set_card_text(title_text, word_text, color)
+    card_side = side
+
+def show_front():
+    """Show the first side of the current word and start the countdown, if one is set."""
+    draw_side("front")
+    start_countdown()
+
+def flip_card():
+    """Show the second side of the current word."""
+    stop_countdown()
+    draw_side("back")
+
+def turn_card():
+    """A click on the card: front -> back, back -> front (without a new countdown)."""
+    if card_side == "front":
+        flip_card()
+    elif card_side == "back":
+        draw_side("front")
+
+def start_countdown():
+    """Count down from the 'Time in Seconds' value and turn the card at zero."""
+    stop_countdown()
+    if timer() != TIMER_STOPPED and card_side == "front":
+        count_down(int(timer()))
+
+def count_down(seconds_left):
+    global countdown_job
+    if seconds_left <= 0:
+        countdown_job = None
+        flip_card()
+        return
+    canvas.itemconfig(countdown, text=str(seconds_left))
+    countdown_job = window.after(1000, count_down, seconds_left - 1)
+
+def stop_countdown():
+    global countdown_job
+    if countdown_job is not None:
+        window.after_cancel(countdown_job)
+        countdown_job = None
+    canvas.itemconfig(countdown, text="")
+
+def change_direction(_direction):
+    if card_side is not None:
+        show_front()  # the same word again, now from the other side
+
+def change_timer(_seconds):
+    if card_side == "front":
+        start_countdown()  # restarts with the new time, or stops it
+    else:
+        stop_countdown()
 
 def show_empty_state():
     """Show a final card instead of crashing when there are no words to show."""
+    global card_side
+    stop_countdown()
+    card_side = None
     if SCOPES[scope()] == ALL_SHEET:
         title_text, word_text = "No words in this file yet", "Add some!"
     else:
         title_text, word_text = "No words left to learn", "Well done!"
     canvas.itemconfig(canvas_image, image=front_img)
-    canvas.itemconfig(title, text=title_text, fill="black")
-    canvas.itemconfig(word, text=word_text, fill="black")
+    set_card_text(title_text, word_text, "black")
     right_button.config(state="disabled")
     wrong_button.config(state="disabled")
 
 def get_word():
     global foreign
     global translation
-    global flip_timer
     global nested_dict
     global chosen_level
     rebuild_nested_dict()
     available_levels = sorted(nested_dict.keys(), key=group_order)
-    window.after_cancel(flip_timer)
     if not available_levels:
         selected_level.set(ALL_GROUPS)
         set_group_options([])
@@ -92,20 +207,10 @@ def get_word():
         chosen_level = random.choice(available_levels)
     set_group_options(available_levels)
 
-    count = len(nested_dict[chosen_level])
-    print(f"Count of dict: {count}")
-    random_item = random.randint(0, count - 1)
-    print(f"random_item = {random_item}")
-    print(f"Level/Group: {chosen_level}")
-    # print(nested_dict[chosen_level][random_item])
-    new_word_foreign = nested_dict[chosen_level][random_item]["foreign"]
-    new_word_translation = nested_dict[chosen_level][random_item]["translation"]
-    canvas.itemconfig(word, text=new_word_foreign,fill="black")
-    canvas.itemconfig(title, text=f"Foreign word ({chosen_level})",fill="black")
-    canvas.itemconfig(canvas_image, image=front_img)
-    foreign = new_word_foreign
-    translation = new_word_translation
-    flip_timer = window.after(FLIP_TIME_IN_SECONDS*1000, flip_card)
+    new_word = random.choice(nested_dict[chosen_level])
+    foreign = new_word["foreign"]
+    translation = new_word["translation"]
+    show_front()
 
 
 # ---------------------------- Levels and groups ------------------------------- #
@@ -217,9 +322,7 @@ def sync_to_all():
         df_all = df_all.drop_duplicates(subset=KEY_COLS).reset_index(drop=True)
         # Save the result back to the sheet
         write_words(book, ALL_SHEET, df_all)
-        print(f"✅ Synced {len(missing)} new item(s) from {LEARN_SHEET} → {ALL_SHEET}.")
-    else:
-        print("ℹ️ No new words to sync — both tabs are up to date.")
+        print(f"Copied {len(missing)} new word(s) from {LEARN_SHEET} to {ALL_SHEET}.")
 
     return len(missing)
 
@@ -268,7 +371,6 @@ def remove_word():
         # Reviewing 'All Words' never deletes anything: that tab keeps every word.
         get_word()
         return
-    print(f"removed word: {foreign} (level/group {chosen_level})")
     # Drop this word at this level only: the same word may be listed at
     # another level with another meaning.
     keep = (df_learn["foreign"] != foreign) | (df_learn["level"] != chosen_level)
@@ -303,7 +405,6 @@ def relearn_word():
         messagebox.showerror("Flashy", f"The word could not be put back on your learning list:\n{error}")
         return False
     df_learn = updated
-    print(f"put back to learn: {foreign} (level/group {chosen_level})")
     return True
 
 def rebuild_nested_dict():
@@ -315,13 +416,13 @@ def rebuild_nested_dict():
 
 
 ##Buttons
-right_image = PhotoImage(file=os.path.join(BASE_DIR, "images", "right.png"))
+right_image = load_image("right.png")
 right_button = Button(image=right_image, highlightthickness=0,command=remove_word)
-right_button.grid(row=2, column=1)
+right_button.grid(row=3, column=1)
 
-wrong_image = PhotoImage(file=os.path.join(BASE_DIR, "images", "wrong.png"))
+wrong_image = load_image("wrong.png")
 wrong_button = Button(image=wrong_image, highlightthickness=0,command=wrong_answer)
-wrong_button.grid(row=2, column=0)
+wrong_button.grid(row=3, column=0)
 
 nested_dict = {}
 df_all, df_learn = empty_words(), empty_words()
@@ -331,6 +432,12 @@ def level():
 
 def scope():
     return selected_scope.get()
+
+def direction():
+    return selected_direction.get()
+
+def timer():
+    return selected_timer.get()
 
 def give_up(message):
     """Show a start-up problem and close the app."""
@@ -355,16 +462,14 @@ if not languages:
 selected_language = StringVar(value=next(iter(languages)))
 selected_scope = StringVar(value=next(iter(SCOPES)))
 selected_level = StringVar(value=ALL_GROUPS)
-language_dropdown = add_control(0, "Source file:", selected_language, languages, load_language)
-scope_dropdown = add_control(1, "Scope:", selected_scope, SCOPES, change_scope)
-level_dropdown = add_control(2, "Level/Group:", selected_level, [ALL_GROUPS], choose_group)
-
-flip_timer = window.after(FLIP_TIME_IN_SECONDS*1000, flip_card)
+selected_direction = StringVar(value=DIRECTIONS[0])
+selected_timer = StringVar(value=TIMER_STOPPED)
+language_dropdown = add_control(controls, 0, "Source File:", selected_language, languages, load_language)
+scope_dropdown = add_control(controls, 1, "Scope:", selected_scope, SCOPES, change_scope)
+level_dropdown = add_control(controls, 2, "Level/Group:", selected_level, [ALL_GROUPS], choose_group)
+direction_dropdown = add_control(card_controls, 0, "Direction:", selected_direction, DIRECTIONS, change_direction, width=22)
+timer_dropdown = add_control(card_controls, 1, "Time in Seconds:", selected_timer, TIMER_OPTIONS, change_timer)
 
 load_language(selected_language.get())
-
-# print(foreign)
-# print(translation)
-
 
 window.mainloop()

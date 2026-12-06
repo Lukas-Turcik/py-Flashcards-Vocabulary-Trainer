@@ -1,0 +1,768 @@
+"""Tests for main.py, run against an in-memory fake of Google Sheets.
+
+Run them from the project folder with either of:
+
+    python tests/test_flashy.py
+    python -m pytest tests
+
+No Google key, no internet and none of your real sheets are needed: a fake
+'gspread' module is put in sys.modules before main.py runs. Each test copies
+main.py and images/ into a temporary folder, runs the app with Tk.mainloop()
+and the message boxes stubbed out, then calls the app's own functions the way
+the buttons and dropdowns would. A few timer tests let Tk run for a couple of
+seconds, so a full run takes about a minute.
+
+The fake's method signatures mirror gspread 6.2.1.
+"""
+import atexit
+import contextlib
+import io
+import json
+import os
+import runpy
+import shutil
+import sys
+import tempfile
+import tkinter
+import tkinter.messagebox
+import traceback
+import types
+import warnings as warnmod
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # the project folder
+HEADER = ["foreign", "translation", "level"]
+
+
+# ------------------------------------------------------------- fake gspread ---
+
+class WorksheetNotFound(Exception):
+    pass
+
+
+class FakeSheet:
+    def __init__(self, title, rows=(), row_count=1000):
+        self.title = title
+        self.grid = [[str(c) for c in r] for r in rows]
+        self._row_count = max(row_count, len(self.grid))
+        self.updates = 0
+        self.fail = False
+
+    @property
+    def row_count(self):
+        return self._row_count
+
+    def add_rows(self, rows):
+        self._row_count += rows
+
+    def get_all_values(self):
+        rows = [list(r) for r in self.grid]
+        while rows and all(c == "" for c in rows[-1]):   # the API omits trailing empty rows
+            rows.pop()
+        width = max((len(r) for r in rows), default=0)
+        return [r + [""] * (width - len(r)) for r in rows]
+
+    def update(self, values, range_name=None, raw=True):
+        if self.fail:
+            raise ConnectionError("no internet (simulated)")
+        assert range_name == "A1", range_name
+        values = [list(v) for v in values]
+        json.dumps(values)                                # the real client sends JSON
+        if len(values) > self._row_count:
+            raise Exception("Range exceeds grid limits")  # the real API refuses this too
+        written = [[str(c) for c in v] + (self.grid[i][len(v):] if i < len(self.grid) else [])
+                   for i, v in enumerate(values)]
+        self.grid = written + self.grid[len(values):]
+        self.updates += 1
+        self.last_values = values
+
+    def words(self):
+        return [";".join(r[:3]) for r in self.get_all_values()[1:]]
+
+
+class FakeBook:
+    def __init__(self, title, sheets):
+        self.title = title
+        self.sheets = sheets
+
+    def worksheets(self, exclude_hidden=False):
+        return list(self.sheets)
+
+    def worksheet(self, title):
+        for sheet in self.sheets:
+            if sheet.title == title:
+                return sheet
+        raise WorksheetNotFound(title)
+
+    def add_worksheet(self, title, rows, cols, index=None):
+        assert all(s.title != title for s in self.sheets), f"tab {title} exists already"
+        sheet = FakeSheet(title, row_count=rows)
+        self.sheets.append(sheet)
+        return sheet
+
+    def tab(self, title):
+        return self.worksheet(title)
+
+
+class FakeClient:
+    def __init__(self, books):
+        self.books = {f"id{i:08d}": book for i, book in enumerate(books)}
+
+    def list_spreadsheet_files(self, title=None, folder_id=None):
+        return [{"id": key, "name": book.title} for key, book in self.books.items()]
+
+    def open_by_key(self, key):
+        return self.books[key]
+
+
+state = {"client": None, "auth_error": None}
+
+
+def service_account(filename=None, scopes=None, http_client=None):
+    assert os.path.exists(filename), filename
+    if state["auth_error"]:
+        raise state["auth_error"]
+    return state["client"]
+
+
+fake = types.ModuleType("gspread")
+fake.WorksheetNotFound = WorksheetNotFound
+fake.service_account = service_account
+sys.modules["gspread"] = fake
+
+
+# --------------------------------------------------------------- harness ---
+
+dialogs = []
+tkinter.Tk.mainloop = lambda self, *a, **k: None
+tkinter.messagebox.showwarning = lambda title, message: dialogs.append(("warning", message))
+tkinter.messagebox.showerror = lambda title, message: dialogs.append(("error", message))
+tkinter.messagebox.showinfo = lambda title, message: dialogs.append(("info", message))
+windows = []
+
+
+def book(name, learn=None, all_=None, other_tabs=(), learn_rows=1000, all_rows=1000):
+    sheets = [FakeSheet(t) for t in other_tabs]
+    if learn is not None:
+        sheets.append(FakeSheet("words_to_learn", [HEADER] + [w.split(";") for w in learn], learn_rows))
+    if all_ is not None:
+        sheets.append(FakeSheet("words_to_learn_all", [HEADER] + [w.split(";") for w in all_], all_rows))
+    return FakeBook(name, sheets)
+
+
+work_folders = []
+atexit.register(lambda: [shutil.rmtree(folder, ignore_errors=True) for folder in work_folders])
+
+
+def start_app(*books, key=True, auth_error=None):
+    """Start a fresh copy of the app on the given fake Google Sheets; returns its globals."""
+    for w in windows:
+        try:
+            w.destroy()
+        except tkinter.TclError:
+            pass
+    windows.clear()
+    work = tempfile.mkdtemp(prefix="flashy_test_")
+    work_folders.append(work)
+    shutil.copy(os.path.join(REPO, "main.py"), work)
+    shutil.copytree(os.path.join(REPO, "images"), os.path.join(work, "images"))
+    if key:
+        with open(os.path.join(work, "service_account.json"), "w") as fh:
+            fh.write("{}")
+    state["client"] = FakeClient(books)
+    state["auth_error"] = auth_error
+    dialogs.clear()
+    # start it from another folder: the app must not depend on the working directory
+    previous_folder = os.getcwd()
+    os.chdir(tempfile.gettempdir())
+    try:
+        ns = runpy.run_path(os.path.join(work, "main.py"), run_name="__main__")
+    finally:
+        os.chdir(previous_folder)
+    app = ns["get_word"].__globals__
+    windows.append(app["window"])
+    return app
+
+
+def card(app):
+    canvas = app["canvas"]
+    return (canvas.itemcget(app["title"], "text"), canvas.itemcget(app["word"], "text"))
+
+
+def show(app, foreign, level):
+    app["foreign"] = foreign
+    app["chosen_level"] = level
+
+
+def group_menu(app):
+    menu = app["level_dropdown"]["menu"]
+    last = menu.index("end")
+    return [] if last is None else [menu.entrycget(i, "label") for i in range(last + 1)]
+
+
+def set_scope(app, value):
+    app["selected_scope"].set(value)
+    app["change_scope"](value)
+
+
+def errors():
+    return [m for kind, m in dialogs if kind == "error"]
+
+
+def check(name, fn):
+    """Run one test without pytest. Any Python warning counts as a failure too."""
+    app_output = io.StringIO()  # the app prints debug lines; keep them out of the report
+    with warnmod.catch_warnings(record=True) as caught, contextlib.redirect_stdout(app_output):
+        warnmod.simplefilter("always")
+        try:
+            fn()
+            error = None
+        except Exception:
+            error = traceback.format_exc()
+    if error:
+        print(f"FAIL  {name}\n{error}")
+        return False
+    if caught:
+        print(f"FAIL  {name}: warnings raised")
+        for w in caught:
+            print(f"      {w.category.__name__}: {str(w.message).splitlines()[0]}")
+        return False
+    print(f"ok    {name}")
+    return True
+
+
+def expect_exit(*books, key=True, auth_error=None):
+    try:
+        start_app(*books, key=key, auth_error=auth_error)
+    except SystemExit:
+        return errors()
+    raise AssertionError("app should have closed")
+
+
+# ------------------------------------------------------------- start-up ---
+
+def test_finds_only_flash_files_sorted():
+    app = start_app(book("flash_german", ["eins;one;1"]), book("shopping list", ["x;y;1"]),
+                    book("flash_english", ["cat;macka;1"]), book("notes flash_x", ["a;b;1"]))
+    assert list(app["languages"]) == ["english", "german"], list(app["languages"])
+    assert app["selected_language"].get() == "english"
+    assert card(app) == ("Foreign word (1)", "cat"), card(app)
+
+
+def test_two_files_same_name_both_listed():
+    app = start_app(book("flash_german", ["eins;one;1"]), book("flash_german", ["zwei;two;1"]))
+    assert len(app["languages"]) == 2, app["languages"]
+
+
+def test_missing_key_file():
+    msgs = expect_exit(book("flash_german", ["eins;one;1"]), key=False)
+    assert msgs and "key file is missing" in msgs[0], msgs
+
+
+def test_login_fails():
+    msgs = expect_exit(book("flash_german", ["eins;one;1"]), auth_error=ValueError("invalid key"))
+    assert msgs and "Could not connect" in msgs[0] and "invalid key" in msgs[0], msgs
+
+
+def test_no_flash_files_shared():
+    msgs = expect_exit(book("shopping list", ["x;y;1"]))
+    assert msgs and "No Google Sheet named 'flash_<name>'" in msgs[0], msgs
+
+
+# ---------------------------------------------------------- missing tabs ---
+
+def test_only_learn_tab_fills_all_tab():
+    g = book("flash_german", ["eins;one;1", "zwei;two;2"])
+    start_app(g)
+    assert g.tab("words_to_learn_all").words() == ["eins;one;1", "zwei;two;2"]
+    assert g.tab("words_to_learn").words() == ["eins;one;1", "zwei;two;2"]
+
+
+def test_only_all_tab_fills_learn_tab():
+    g = book("flash_german", all_=["eins;one;1"])
+    app = start_app(g)
+    assert g.tab("words_to_learn").words() == ["eins;one;1"]
+    assert card(app)[1] == "eins"
+
+
+def test_brand_new_file_with_default_tab():
+    g = book("flash_french", other_tabs=["Tabelle1"])
+    app = start_app(g)
+    assert [s.title for s in g.sheets] == ["Tabelle1", "words_to_learn", "words_to_learn_all"]
+    assert g.tab("words_to_learn").get_all_values() == [HEADER]
+    assert card(app) == ("No words left to learn", "Well done!"), card(app)
+
+
+def test_all_tab_grows_past_its_grid():
+    g = book("flash_german", ["a;1;1", "b;2;1", "c;3;1", "d;4;1"], all_=["a;1;1"], all_rows=2)
+    start_app(g)
+    assert g.tab("words_to_learn_all").words() == ["a;1;1", "b;2;1", "c;3;1", "d;4;1"]
+
+
+def test_sync_twice_writes_nothing_new():
+    g = book("flash_german", ["eins;one;1"], all_=["eins;one;1"])
+    app = start_app(g)
+    assert g.tab("words_to_learn_all").updates == 0
+    assert app["sync_to_all"]() == 0
+
+
+# ------------------------------------------------------- reading a sheet ---
+
+def test_header_case_blank_rows_and_bad_levels():
+    g = book("flash_german", [], all_=["eins;one;1"])
+    g.tab("words_to_learn").grid = [[" Foreign ", "Translation", "LEVEL", "notes"],
+                        ["eins", "one", "1", "ok"],
+                        ["", "", "", ""],
+                        ["zwei", "two", "", ""],         # no level: skipped
+                        ["drei", "three", "2.0", ""],    # 2.0 counts as 2
+                        ["", "orphan", "1", ""],         # no word: skipped
+                        ["vier", "four", "Unit 3", ""]]  # text level: kept
+    app = start_app(g)
+    assert sorted(map(tuple, app["df_learn"].values.tolist())) == [("drei", "three", "2"), ("eins", "one", "1"), ("vier", "four", "Unit 3")]
+
+
+def test_missing_column_is_reported_not_crashing():
+    g = book("flash_german")
+    g.sheets.append(FakeSheet("words_to_learn", [["word", "translation", "level"], ["eins", "one", "1"]]))
+    app = start_app(g)
+    assert errors() and "must name the columns" in errors()[0] and "foreign" in errors()[0], errors()
+    assert card(app) == ("No words left to learn", "Well done!"), card(app)
+
+
+# ------------------------------------------------------- learning words ---
+
+BANK = ["bank;banka;1", "bank;lavicka;2", "haus;dom;1"]
+
+
+def test_learning_saves_to_sheet_and_keeps_other_level():
+    g = book("flash_german", BANK, all_=BANK)
+    app = start_app(g)
+    show(app, "bank", "1")
+    app["remove_word"]()
+    assert g.tab("words_to_learn").words() == ["bank;lavicka;2", "haus;dom;1"], g.tab("words_to_learn").words()
+    assert g.tab("words_to_learn_all").words() == BANK
+
+
+def test_save_failure_keeps_the_word():
+    g = book("flash_german", BANK, all_=BANK)
+    app = start_app(g)
+    show(app, "bank", "1")
+    g.tab("words_to_learn").fail = True
+    app["remove_word"]()
+    assert errors() and "could not be saved" in errors()[0], errors()
+    assert len(app["df_learn"]) == 3
+    assert g.tab("words_to_learn").words() == BANK
+
+
+def test_learning_last_word_then_switch_language():
+    g = book("flash_german", ["eins;one;1"])
+    e = book("flash_english", ["cat;macka;2"])
+    app = start_app(g, e)            # english is first alphabetically
+    app["selected_language"].set("german")
+    app["load_language"]("german")
+    assert card(app)[1] == "eins", card(app)
+    app["remove_word"]()
+    assert card(app) == ("No words left to learn", "Well done!"), card(app)
+    assert str(app["right_button"]["state"]) == "disabled"
+    app["load_language"]("english")
+    assert card(app) == ("Foreign word (2)", "cat"), card(app)
+    assert str(app["right_button"]["state"]) == "normal"
+    assert str(app["wrong_button"]["state"]) == "normal"
+
+
+def test_selected_level_empties_falls_back():
+    g = book("flash_german", ["eins;one;1", "zwei;two;1", "drei;three;2"])
+    app = start_app(g)
+    app["choose_group"]("1")
+    app["remove_word"]()
+    app["remove_word"]()
+    infos = [m for kind, m in dialogs if kind == "info"]
+    assert infos and "No words left in '1'" in infos[-1], dialogs
+    assert app["selected_level"].get() == "(all)"
+    assert group_menu(app) == ["(all)", "2"], group_menu(app)
+    assert card(app)[1] == "drei", card(app)
+
+
+def test_flip_shows_translation():
+    app = start_app(book("flash_german", ["zwei;two;2"]))
+    app["flip_card"]()
+    assert card(app) == ("Translation (2)", "two"), card(app)
+
+
+# ------------------------------------------------- levels and groups ---
+
+GROUPS = ["cat;macka;animals", "zehn;ten;10", "eins;one;1", "red;cervena;Colors",
+          "zwei;two;2", "dog;pes;animals", "drei;three;2.0"]
+
+
+def test_group_list_numbers_then_text():
+    app = start_app(book("flash_german", GROUPS))
+    assert group_menu(app) == ["(all)", "1", "2", "10", "animals", "Colors"], group_menu(app)
+    assert app["selected_level"].get() == "(all)"
+
+
+def test_choosing_a_group_shows_its_card_now():
+    app = start_app(book("flash_german", GROUPS))
+    app["choose_group"]("animals")
+    assert card(app)[0] == "Foreign word (animals)", card(app)
+    assert card(app)[1] in ("cat", "dog"), card(app)
+    app["flip_card"]()
+    assert card(app)[0] == "Translation (animals)", card(app)
+
+
+def test_text_and_number_levels_saved_with_right_type():
+    g = book("flash_german", GROUPS)
+    app = start_app(g)
+    show(app, "cat", "animals")
+    app["remove_word"]()
+    sent = {row[0]: row[2] for row in g.tab("words_to_learn").last_values[1:] if row[0]}
+    assert sent["dog"] == "animals" and sent["zehn"] == 10 and sent["drei"] == 2, sent
+    assert type(sent["zehn"]) is int
+
+
+def test_same_group_after_save_and_reload():
+    g = book("flash_german", GROUPS)
+    app = start_app(g)
+    show(app, "cat", "animals")
+    app["remove_word"]()
+    app["load_language"]("german")
+    assert group_menu(app) == ["(all)", "1", "2", "10", "animals", "Colors"], group_menu(app)
+    assert len(app["df_learn"]) == 6
+    assert app["sync_to_all"]() == 0
+
+
+# --------------------------------------------------------------- scope ---
+
+def test_scope_all_words_uses_archive_tab():
+    g = book("flash_german", ["eins;one;1"], all_=["eins;one;1", "cat;macka;animals", "zwei;two;2"])
+    app = start_app(g)
+    assert group_menu(app) == ["(all)", "1"], group_menu(app)
+    set_scope(app, "All Words")
+    assert group_menu(app) == ["(all)", "1", "2", "animals"], group_menu(app)
+    app["choose_group"]("animals")
+    assert card(app) == ("Foreign word (animals)", "cat"), card(app)
+
+
+def test_ok_in_all_words_deletes_nothing():
+    g = book("flash_german", ["eins;one;1"], all_=["eins;one;1", "cat;macka;animals"])
+    app = start_app(g)
+    set_scope(app, "All Words")
+    before = (g.tab("words_to_learn").updates, g.tab("words_to_learn_all").updates)
+    show(app, "cat", "animals")
+    app["remove_word"]()
+    after = (g.tab("words_to_learn").updates, g.tab("words_to_learn_all").updates)
+    assert before == after, (before, after)
+    assert len(app["df_all"]) == 2 and len(app["df_learn"]) == 1
+
+
+def test_group_kept_or_reset_when_switching():
+    g = book("flash_german", ["eins;one;1", "cat;macka;animals"])
+    e = book("flash_english", ["one;jeden;1"])
+    app = start_app(g, e)                      # english first
+    app["choose_group"]("1")
+    app["load_language"]("german")
+    assert app["selected_level"].get() == "1"  # german has level 1 too: kept
+    app["choose_group"]("animals")
+    app["load_language"]("english")
+    assert app["selected_level"].get() == "(all)", app["selected_level"].get()
+    assert group_menu(app) == ["(all)", "1"], group_menu(app)
+
+
+def test_all_learned_then_review_all_words():
+    g = book("flash_german", ["eins;one;1"])
+    app = start_app(g)
+    app["remove_word"]()
+    assert card(app) == ("No words left to learn", "Well done!"), card(app)
+    assert group_menu(app) == ["(all)"], group_menu(app)
+    set_scope(app, "All Words")
+    assert card(app) == ("Foreign word (1)", "eins"), card(app)
+    assert str(app["right_button"]["state"]) == "normal"
+
+
+def test_empty_file_in_all_words_scope():
+    app = start_app(book("flash_german", [], all_=[]))
+    set_scope(app, "All Words")
+    assert card(app) == ("No words in this file yet", "Add some!"), card(app)
+
+
+# ------------------------------------------------- X puts words back ---
+
+ARCHIVE = ["eins;one;1", "cat;macka;animals", "zehn;ten;10"]
+
+
+def on_card(app, foreign, translation, level):
+    app["foreign"], app["translation"], app["chosen_level"] = foreign, translation, level
+
+
+def test_wrong_in_all_words_puts_word_back():
+    g = book("flash_german", ["eins;one;1"], all_=ARCHIVE)
+    app = start_app(g)
+    set_scope(app, "All Words")
+    on_card(app, "cat", "macka", "animals")
+    app["wrong_answer"]()
+    on_card(app, "zehn", "ten", "10")
+    app["wrong_answer"]()
+    assert g.tab("words_to_learn").words() == ["eins;one;1", "cat;macka;animals", "zehn;ten;10"],         g.tab("words_to_learn").words()
+    sent = {row[0]: row[2] for row in g.tab("words_to_learn").last_values[1:] if row[0]}
+    assert sent["cat"] == "animals" and sent["zehn"] == 10 and type(sent["zehn"]) is int, sent
+    assert g.tab("words_to_learn_all").words() == ARCHIVE       # archive untouched
+    assert len(app["df_learn"]) == 3
+
+
+def test_wrong_in_all_words_word_already_listed():
+    g = book("flash_german", ["eins;one;1"], all_=ARCHIVE)
+    app = start_app(g)
+    set_scope(app, "All Words")
+    before = g.tab("words_to_learn").updates
+    on_card(app, "eins", "one", "1")
+    app["wrong_answer"]()
+    assert g.tab("words_to_learn").updates == before
+    assert len(app["df_learn"]) == 1
+
+
+def test_wrong_in_words_to_learn_saves_nothing():
+    g = book("flash_german", ["eins;one;1", "zwei;two;1"], all_=["eins;one;1", "zwei;two;1"])
+    app = start_app(g)
+    before = (g.tab("words_to_learn").updates, g.tab("words_to_learn_all").updates)
+    app["wrong_answer"]()
+    assert (g.tab("words_to_learn").updates, g.tab("words_to_learn_all").updates) == before
+
+
+def test_wrong_in_all_words_save_fails_keeps_card():
+    g = book("flash_german", ["eins;one;1"], all_=ARCHIVE)
+    app = start_app(g)
+    set_scope(app, "All Words")
+    on_card(app, "cat", "macka", "animals")
+    shown = card(app)
+    g.tab("words_to_learn").fail = True
+    app["wrong_answer"]()
+    assert errors() and "could not be put back" in errors()[-1], errors()
+    assert card(app) == shown, card(app)
+    assert len(app["df_learn"]) == 1
+
+
+def test_learned_word_comes_back_after_review():
+    g = book("flash_german", ["eins;one;1"])
+    app = start_app(g)
+    app["remove_word"]()                       # learned
+    assert g.tab("words_to_learn").words() == []
+    set_scope(app, "All Words")
+    assert card(app) == ("Foreign word (1)", "eins"), card(app)
+    app["wrong_answer"]()                      # forgotten again
+    assert g.tab("words_to_learn").words() == ["eins;one;1"], g.tab("words_to_learn").words()
+    set_scope(app, "Words to Learn")
+    assert card(app) == ("Foreign word (1)", "eins"), card(app)
+    assert str(app["right_button"]["state"]) == "normal"
+
+
+# ---------------------------------------------- direction and timer ---
+
+import time
+
+
+def pump(app, seconds):
+    """Let Tk run its timers for a while, as mainloop() would."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        app["window"].update()
+        time.sleep(0.02)
+
+
+def countdown_text(app):
+    return app["canvas"].itemcget(app["countdown"], "text")
+
+
+def set_timer(app, value):
+    app["selected_timer"].set(value)
+    app["change_timer"](value)
+
+
+def set_direction(app, value):
+    app["selected_direction"].set(value)
+    app["change_direction"](value)
+
+
+ONE = ["zwei;two;2"]
+
+
+def test_starts_stopped_and_never_turns_by_itself():
+    app = start_app(book("flash_german", ONE))
+    assert app["selected_timer"].get() == "Stopped"
+    assert app["selected_direction"].get() == "Foreign -> Translation"
+    pump(app, 1.3)
+    assert card(app) == ("Foreign word (2)", "zwei"), card(app)
+    assert countdown_text(app) == ""
+
+
+def test_timer_counts_down_and_turns_card():
+    app = start_app(book("flash_german", ONE))
+    set_timer(app, "2")
+    assert countdown_text(app) == "2", countdown_text(app)
+    pump(app, 1.3)
+    assert countdown_text(app) == "1", countdown_text(app)
+    assert card(app)[0] == "Foreign word (2)"
+    pump(app, 1.2)
+    assert card(app) == ("Translation (2)", "two"), card(app)
+    assert countdown_text(app) == ""
+
+
+def test_stopping_the_timer_mid_countdown():
+    app = start_app(book("flash_german", ONE))
+    set_timer(app, "1")
+    set_timer(app, "Stopped")
+    assert countdown_text(app) == ""
+    pump(app, 1.4)
+    assert card(app)[0] == "Foreign word (2)", card(app)
+
+
+def test_new_card_restarts_countdown():
+    app = start_app(book("flash_german", ["eins;one;1", "zwei;two;2"]))
+    set_timer(app, "3")
+    pump(app, 1.2)
+    assert countdown_text(app) == "2", countdown_text(app)
+    app["wrong_answer"]()                    # next card
+    assert countdown_text(app) == "3", countdown_text(app)
+
+
+def test_timer_chosen_while_back_side_shows():
+    app = start_app(book("flash_german", ONE))
+    app["turn_card"]()                       # back side
+    set_timer(app, "1")
+    assert countdown_text(app) == ""
+    pump(app, 1.3)
+    assert card(app)[0] == "Translation (2)"
+    app["wrong_answer"]()                    # the next card does count down
+    assert countdown_text(app) == "1", countdown_text(app)
+
+
+def test_click_turns_card_both_ways_and_stops_countdown():
+    app = start_app(book("flash_german", ONE))
+    set_timer(app, "5")
+    app["turn_card"]()
+    assert card(app) == ("Translation (2)", "two"), card(app)
+    assert countdown_text(app) == "" and app["countdown_job"] is None
+    app["turn_card"]()
+    assert card(app) == ("Foreign word (2)", "zwei"), card(app)
+    assert countdown_text(app) == ""         # turning back does not restart it
+
+
+def test_click_event_on_canvas_turns_card():
+    app = start_app(book("flash_german", ONE))
+    canvas = app["canvas"]
+    app["window"].update()
+    canvas.event_generate("<Button-1>", x=400, y=263)
+    app["window"].update()
+    assert card(app) == ("Translation (2)", "two"), card(app)
+
+
+def test_reverse_direction():
+    app = start_app(book("flash_german", ONE))
+    set_direction(app, "Translation -> Foreign")
+    assert card(app) == ("Translation (2)", "two"), card(app)
+    app["flip_card"]()
+    assert card(app) == ("Foreign word (2)", "zwei"), card(app)
+    app["wrong_answer"]()
+    assert card(app) == ("Translation (2)", "two"), card(app)
+
+
+def test_direction_change_keeps_word_and_restarts_timer():
+    app = start_app(book("flash_german", ["eins;one;1", "zwei;two;2", "drei;three;3"]))
+    shown = app["foreign"]
+    set_timer(app, "4")
+    pump(app, 1.2)
+    set_direction(app, "Translation -> Foreign")
+    assert app["foreign"] == shown
+    assert countdown_text(app) == "4", countdown_text(app)
+
+
+def test_empty_card_ignores_clicks_and_timer():
+    app = start_app(book("flash_german", []))
+    set_timer(app, "1")
+    app["turn_card"]()
+    set_direction(app, "Translation -> Foreign")
+    pump(app, 1.3)
+    assert card(app) == ("No words left to learn", "Well done!"), card(app)
+    assert countdown_text(app) == ""
+
+
+def test_learning_last_word_stops_countdown():
+    app = start_app(book("flash_german", ONE))
+    set_timer(app, "1")
+    app["remove_word"]()
+    pump(app, 1.3)
+    assert card(app) == ("No words left to learn", "Well done!"), card(app)
+    assert countdown_text(app) == ""
+
+
+# ------------------------------------------------ brackets and size ---
+
+def note_text(app):
+    return app["canvas"].itemcget(app["note"], "text")
+
+
+def test_bracket_text_on_its_own_line_both_sides():
+    app = start_app(book("flash_english", ["to hate (I hate pink);nenavidiet (nenavidim ruzovu);Unit 1"]))
+    assert card(app) == ("Foreign word (Unit 1)", "to hate"), card(app)
+    assert note_text(app) == "(I hate pink)", note_text(app)
+    app["flip_card"]()
+    assert card(app) == ("Translation (Unit 1)", "nenavidiet"), card(app)
+    assert note_text(app) == "(nenavidim ruzovu)", note_text(app)
+    assert app["foreign"] == "to hate (I hate pink)"      # the saved word is unchanged
+    app["remove_word"]()
+    assert card(app) == ("No words left to learn", "Well done!"), card(app)
+
+
+def test_window_fits_laptop_screen():
+    app = start_app(book("flash_english", ["to hate (I hate pink);x;Unit 1"]))
+    app["window"].update()
+    assert app["window"].winfo_height() <= 700, app["window"].winfo_height()
+    assert (app["CARD_WIDTH"], app["CARD_HEIGHT"]) == (600, 395), (app["CARD_WIDTH"], app["CARD_HEIGHT"])
+
+
+def test_split_brackets_rules():
+    app = start_app(book("flash_english", ["x;y;1"]))
+    split = app["split_brackets"]
+    assert split("economy (The economy is the world of money)") == ("economy", "(The economy is the world of money)")
+    assert split("wohl") == ("wohl", "")
+    assert split("a (b) (c)") == ("a", "(b)\n(c)")
+    assert split("(only brackets)") == ("(only brackets)", "")
+    assert split("x(y)") == ("x", "(y)")
+
+
+def test_title_word_note_stacked_with_blank_rows():
+    app = start_app(book("flash_english", ["economy (The economy is the world of money);ekonomika;Unit 5"]))
+    canvas, gap = app["canvas"], app["BLANK_ROW"]
+    t, w, n = (canvas.bbox(app[name]) for name in ("title", "word", "note"))
+    assert w[1] - t[3] >= gap - 1, (t, w, gap)          # blank row after the title
+    assert n[1] - w[3] >= gap - 1, (w, n, gap)          # blank row between word and bracket text
+    assert t[1] >= app["TEXT_TOP"], (t, app["TEXT_TOP"])  # below the countdown
+    assert n[3] <= app["CARD_HEIGHT"] - 20, (n, app["CARD_HEIGHT"])
+    word_size = app["WORD_FONT"][1]
+    note_size = app["NOTE_FONT"][1]
+    assert note_size < word_size, (note_size, word_size)
+
+
+def test_plain_word_has_no_note_and_is_centred():
+    app = start_app(book("flash_english", ["wohl;dobre;1"]))
+    assert note_text(app) == ""
+    canvas = app["canvas"]
+    t, w = canvas.bbox(app["title"]), canvas.bbox(app["word"])
+    middle = (t[1] + w[3]) / 2
+    assert abs(middle - app["CARD_HEIGHT"] / 2) <= 3, (middle, app["CARD_HEIGHT"])
+
+
+def test_empty_card_text_has_no_note():
+    app = start_app(book("flash_english", ["x (y);z;1"]))
+    app["remove_word"]()
+    assert card(app) == ("No words left to learn", "Well done!"), card(app)
+    assert note_text(app) == ""
+
+
+def run_all():
+    tests = [(name, fn) for name, fn in globals().items() if name.startswith("test_") and callable(fn)]
+    passed = sum(check(name, fn) for name, fn in tests)
+    print(f"\n{passed} of {len(tests)} tests passed")
+    return passed == len(tests)
+
+
+if __name__ == "__main__":
+    sys.exit(0 if run_all() else 1)
