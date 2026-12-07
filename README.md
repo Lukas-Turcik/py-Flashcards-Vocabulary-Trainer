@@ -56,7 +56,7 @@ The `data` folder of this project holds a small German–Slovak example as two C
 - Download the entire project code to your computer (or `git clone` it).
 - Install the packages that are not part of the standard Python installation if you don't have them yet:
     - pip install -r requirements.txt
-- run `main.py` with Python.
+- On Windows, double-click `Flashcards.pyw` to start the app without a command-line window, or make a desktop shortcut to it. `main.py` starts the same app with a command-line window, which shows a few status lines, such as how many new words were copied to `words_to_learn_all`.
 
 ## Google Sheets setup
 The app logs in to Google with a *service account*: a robot user with a key file instead of a password. You set it up once; afterwards every computer only needs the key file.

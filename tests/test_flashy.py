@@ -163,8 +163,11 @@ work_folders = []
 atexit.register(lambda: [shutil.rmtree(folder, ignore_errors=True) for folder in work_folders])
 
 
-def start_app(*books, key=True, auth_error=None):
-    """Start a fresh copy of the app on the given fake Google Sheets; returns its globals."""
+def start_app(*books, key=True, auth_error=None, entry="main.py"):
+    """
+    Start a fresh copy of the app on the given fake Google Sheets; returns its globals.
+    entry="Flashcards.pyw" starts it the way a double-click on the launcher does.
+    """
     for w in windows:
         try:
             w.destroy()
@@ -174,6 +177,7 @@ def start_app(*books, key=True, auth_error=None):
     work = tempfile.mkdtemp(prefix="flashy_test_")
     work_folders.append(work)
     shutil.copy(os.path.join(REPO, "main.py"), work)
+    shutil.copy(os.path.join(REPO, "Flashcards.pyw"), work)
     shutil.copytree(os.path.join(REPO, "images"), os.path.join(work, "images"))
     if key:
         with open(os.path.join(work, "service_account.json"), "w") as fh:
@@ -185,7 +189,9 @@ def start_app(*books, key=True, auth_error=None):
     previous_folder = os.getcwd()
     os.chdir(tempfile.gettempdir())
     try:
-        ns = runpy.run_path(os.path.join(work, "main.py"), run_name="__main__")
+        ns = runpy.run_path(os.path.join(work, entry), run_name="__main__")
+        if entry == "Flashcards.pyw":
+            ns = ns["flashy"]
     finally:
         os.chdir(previous_folder)
     app = ns["get_word"].__globals__
@@ -756,6 +762,50 @@ def test_window_fits_laptop_screen():
     app["window"].update()
     assert app["window"].winfo_height() <= 700, app["window"].winfo_height()
     assert (app["CARD_WIDTH"], app["CARD_HEIGHT"]) == (600, 395), (app["CARD_WIDTH"], app["CARD_HEIGHT"])
+
+
+def test_window_starts_centered():
+    app = start_app(book("flash_english", ["x;y;1"]))
+    window = app["window"]
+    window.update()
+    left, top, right, bottom = app["work_area"]()
+    assert right > left and bottom > top, (left, top, right, bottom)
+    middle_x = window.winfo_x() + window.winfo_width() / 2
+    middle_y = window.winfo_y() + window.winfo_height() / 2
+    assert abs(middle_x - (left + right) / 2) <= 20, (middle_x, left, right)
+    assert abs(middle_y - (top + bottom) / 2) <= 40, (middle_y, top, bottom)
+
+
+# ------------------------------------------ without a console window ---
+
+def test_launcher_starts_the_app():
+    app = start_app(book("flash_german", ["eins;one;1"]), entry="Flashcards.pyw")
+    assert card(app) == ("Foreign (1)", "eins"), card(app)
+    assert not errors(), errors()
+
+
+def test_launcher_shows_why_app_cannot_start():
+    saved = sys.modules["gspread"]
+    sys.modules["gspread"] = None              # as if gspread were not installed
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            start_app(book("flash_german", ["eins;one;1"]), entry="Flashcards.pyw")
+            raise AssertionError("the launcher should have stopped")
+    except KeyError:                           # the launcher has no app to return
+        pass
+    finally:
+        sys.modules["gspread"] = saved
+    assert errors() and "could not start" in errors()[0] and "pip install -r requirements.txt" in errors()[0], errors()
+
+
+def test_unexpected_error_in_a_button_is_shown():
+    app = start_app(book("flash_german", ["eins;one;1"]))
+    app["window"].after(0, lambda: 1 / 0)      # any error inside a Tk callback
+    with contextlib.redirect_stderr(io.StringIO()) as printed:
+        app["window"].update()
+    assert errors() and "ZeroDivisionError" in errors()[0], errors()
+    assert "Traceback" in printed.getvalue()   # still printed when there is a console
+    assert card(app) == ("Foreign (1)", "eins"), card(app)
 
 
 def test_split_brackets_rules():

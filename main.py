@@ -2,6 +2,8 @@ BACKGROUND_COLOR = "#B1DDC6"
 
 import os
 import re
+import sys
+import traceback
 from tkinter import *
 from tkinter import font as tkfont
 from tkinter import messagebox
@@ -37,6 +39,18 @@ IMAGE_SCALE = (3, 4)  # show the card and button pictures at 3/4 of their size, 
 # ---------------------------- UI SETUP ------------------------------- #
 window = Tk()
 window.title("Flashy")
+
+def report_error(error_type, error, error_traceback):
+    """
+    An unexpected error in a button, dropdown or timer: show it in a message box,
+    so it is not lost when the app runs without a command-line window (Flashcards.pyw).
+    """
+    if sys.stderr:
+        traceback.print_exception(error_type, error, error_traceback)
+    messagebox.showerror("Flashy", f"Something unexpected went wrong:\n{error_type.__name__}: {error}\n\n"
+                                   "The app keeps running. If it happens again, restart it.")
+
+window.report_callback_exception = report_error
 window.config(padx=25, pady=20,bg=BACKGROUND_COLOR)
 controls = Frame(window, bg=BACKGROUND_COLOR)       # Source File, Scope, Level/Group
 controls.grid(row=0, column=0, columnspan=2)
@@ -525,6 +539,26 @@ def other_direction():
 def timer():
     return selected_timer.get()
 
+def work_area():
+    """(left, top, right, bottom) of the screen without the Windows taskbar; the whole screen elsewhere."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        area = wintypes.RECT()
+        if ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(area), 0):  # SPI_GETWORKAREA
+            return area.left, area.top, area.right, area.bottom
+    except (AttributeError, ImportError, OSError):
+        pass
+    return 0, 0, window.winfo_screenwidth(), window.winfo_screenheight()
+
+def center_window():
+    """Put the window in the middle of the screen, above the taskbar."""
+    window.update_idletasks()  # let Tk work out the window's size first
+    left, top, right, bottom = work_area()
+    x = left + max((right - left - window.winfo_reqwidth()) // 2, 0)
+    y = top + max((bottom - top - window.winfo_reqheight()) // 2, 0)
+    window.geometry(f"+{x}+{y}")
+
 def give_up(message):
     """Show a start-up problem and close the app."""
     window.withdraw()
@@ -557,5 +591,6 @@ direction_button = add_toggle(card_controls, 0, "Direction:", selected_direction
 timer_dropdown = add_control(card_controls, 1, "Time in Seconds:", selected_timer, TIMER_OPTIONS, change_timer, width=24)
 
 load_language(selected_language.get())
+center_window()
 
 window.mainloop()
