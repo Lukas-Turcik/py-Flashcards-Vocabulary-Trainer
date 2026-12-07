@@ -16,7 +16,7 @@ KEY_FILE = os.path.join(BASE_DIR, "service_account.json")  # Google key of the a
 FILE_PREFIX = "flash_"            # every Google Sheet named flash_<language> is one source file
 LEARN_SHEET = "words_to_learn"    # tab with the words still to learn
 ALL_SHEET = "words_to_learn_all"  # tab with every word ever added (filled automatically)
-SCOPES = {"Words to Learn": LEARN_SHEET, "All Words": ALL_SHEET}  # Scope dropdown -> tab
+SCOPES = {"Words to learn": LEARN_SHEET, "All Words": ALL_SHEET}  # Scope dropdown -> tab
 ALL_GROUPS = "(all)"              # Level/Group choice that mixes every level and group
 COLUMNS = ["foreign", "translation", "level"]
 KEY_COLS = ["foreign", "level"]  # a word is identified by its spelling *and* its level/group
@@ -25,7 +25,7 @@ DIRECTIONS = ["Foreign -> Translation", "Translation -> Foreign"]  # which side 
 # 'yes' once the word is learned that way, empty while it is still to learn.
 LEARNED = "yes"
 LEARN_COLUMNS = COLUMNS + DIRECTIONS
-TIMER_STOPPED = "Stopped (click to flip card)"
+TIMER_STOPPED = "Stopped (Click to flip Cards)"
 TIMER_OPTIONS = [TIMER_STOPPED] + [str(seconds) for seconds in range(1, 16)]  # Time in Seconds dropdown
 COUNTDOWN_COLOR = "#3A7D63"
 TITLE_FONT = ("Ariel",22,"italic")
@@ -165,7 +165,7 @@ def stop_countdown():
 
 def change_direction(_direction):
     """
-    Show the current word from the other side. In 'Words to Learn' each direction
+    Show the current word from the other side. In 'Words to learn' each direction
     has its own words still to learn, so the Level/Group list is reloaded, and a
     word already learned in the new direction makes way for another one.
     """
@@ -407,7 +407,7 @@ def start_cards():
 def current_words():
     """
     The words the cards come from: the tab chosen in the Scope dropdown. In
-    'Words to Learn' only the words not yet learned in the chosen direction.
+    'Words to learn' only the words not yet learned in the chosen direction.
     """
     return df_all if SCOPES[scope()] == ALL_SHEET else words_left(direction())
 
@@ -418,7 +418,7 @@ def this_word():
 
 def remove_word():
     """
-    Green OK: in 'Words to Learn' the word is learned in the chosen direction,
+    Green OK: in 'Words to learn' the word is learned in the chosen direction,
     which is saved as 'yes' in its column. Learned both ways, it leaves the list.
     """
     global df_learn

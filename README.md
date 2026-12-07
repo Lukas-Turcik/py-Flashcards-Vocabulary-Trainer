@@ -16,15 +16,15 @@ If you knew the translation, you can click on the right green OK button and the 
 On the top of the GUI, there are two rows of dropdowns. The first row chooses which words you get:
 
 - **Source File:** the Google Sheet to learn from, one per language (see below). `flash_german` appears as `german`.
-- **Scope:** *Words to Learn* shows the words you still have to learn in the chosen direction, and the green OK button marks a word as learned in that direction. *All Words* shows every word you have ever added, for a review: the green OK button means you still know the word, the red X means you forgot it and puts it back into `words_to_learn` for the chosen direction. Nothing is ever removed from *All Words*.
-- **Level/Group:** the levels or groups that occur in the chosen source file and scope, numbers first, then names. In *Words to Learn* only the ones with words still to learn in the chosen direction are listed. *(all)* mixes all of them. The list is reloaded whenever you change the source file, the scope or the direction, and choosing an entry shows a new card right away.
+- **Scope:** *Words to learn* shows the words you still have to learn in the chosen direction, and the green OK button marks a word as learned in that direction. *All Words* shows every word you have ever added, for a review: the green OK button means you still know the word, the red X means you forgot it and puts it back into `words_to_learn` for the chosen direction. Nothing is ever removed from *All Words*.
+- **Level/Group:** the levels or groups that occur in the chosen source file and scope, numbers first, then names. In *Words to learn* only the ones with words still to learn in the chosen direction are listed. *(all)* mixes all of them. The list is reloaded whenever you change the source file, the scope or the direction, and choosing an entry shows a new card right away.
 
 When you have learned the last word of the chosen level/group in the chosen direction, the app tells you and continues with *(all)*.
 
 The second row controls how each card is shown:
 
-- **Direction:** *Foreign -> Translation* shows the foreign word first, *Translation -> Foreign* shows the translation first, so you can practise both ways. Each direction is learned on its own: a word leaves *Words to Learn* only once you know it both ways. Changing the direction shows the current word again from the other side, or another word if you have already learned this one that way.
-- **Time in Seconds:** *Stopped (click to flip card)* (the setting when the app starts) means the card only turns when you click on it. Choose a number from 1 to 15 and a countdown appears at the top of the card; at zero the card turns over by itself. Every new card starts the countdown again. Choose *Stopped (click to flip card)* to stop it.
+- **Direction:** *Foreign -> Translation* shows the foreign word first, *Translation -> Foreign* shows the translation first, so you can practise both ways. Each direction is learned on its own: a word leaves *Words to learn* only once you know it both ways. Changing the direction shows the current word again from the other side, or another word if you have already learned this one that way.
+- **Time in Seconds:** *Stopped (Click to flip Cards)* (the setting when the app starts) means the card only turns when you click on it. Choose a number from 1 to 15 and a countdown appears at the top of the card; at zero the card turns over by itself. Every new card starts the countdown again. Choose *Stopped (Click to flip Cards)* to stop it.
 
 ## Where do I get my words to learn from?
 Your words live in Google Sheets, one file per language, so you can use the app on several computers and add words from any browser. Every Google Sheet whose name starts with `flash_` is one language, and the rest of its name is shown in the Source File dropdown: `flash_german` appears as `german`, `flash_english` as `english`.

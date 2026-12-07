@@ -587,7 +587,7 @@ def test_learned_word_comes_back_after_review():
     app["wrong_answer"]()                      # forgotten again, this way round
     assert g.tab("words_to_learn").words() == ["eins;one;1"], g.tab("words_to_learn").words()
     assert marks(g.tab("words_to_learn")) == {("eins", "1"): ("yes", "")}, marks(g.tab("words_to_learn"))
-    set_scope(app, "Words to Learn")
+    set_scope(app, "Words to learn")
     assert card(app) == ("Translation (1)", "one"), card(app)
     assert str(app["right_button"]["state"]) == "normal"
     set_direction(app, F2T)                    # still known this way
@@ -626,7 +626,7 @@ ONE = ["zwei;two;2"]
 
 def test_starts_stopped_and_never_turns_by_itself():
     app = start_app(book("flash_german", ONE))
-    assert app["selected_timer"].get() == "Stopped (click to flip card)"
+    assert app["selected_timer"].get() == "Stopped (Click to flip Cards)"
     assert app["selected_direction"].get() == "Foreign -> Translation"
     pump(app, 1.3)
     assert card(app) == ("Foreign (2)", "zwei"), card(app)
@@ -648,7 +648,7 @@ def test_timer_counts_down_and_turns_card():
 def test_stopping_the_timer_mid_countdown():
     app = start_app(book("flash_german", ONE))
     set_timer(app, "1")
-    set_timer(app, "Stopped (click to flip card)")
+    set_timer(app, "Stopped (Click to flip Cards)")
     assert countdown_text(app) == ""
     pump(app, 1.4)
     assert card(app)[0] == "Foreign (2)", card(app)
