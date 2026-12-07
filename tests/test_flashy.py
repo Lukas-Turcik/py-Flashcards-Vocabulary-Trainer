@@ -790,6 +790,37 @@ def test_plain_word_has_no_note_and_is_centred():
     assert abs(middle - app["CARD_HEIGHT"] / 2) <= 3, (middle, app["CARD_HEIGHT"])
 
 
+def test_scope_button_switches_and_reloads_groups():
+    g = book("flash_german", ["eins;one;1"], all_=["eins;one;1", "cat;macka;animals"])
+    app = start_app(g)
+    button = app["scope_button"]
+    assert button.cget("text") == "Words to learn", button.cget("text")
+    assert group_menu(app) == ["(all)", "1"], group_menu(app)
+    button.invoke()
+    assert app["selected_scope"].get() == "All Words" and button.cget("text") == "All Words"
+    assert group_menu(app) == ["(all)", "1", "animals"], group_menu(app)
+    button.invoke()
+    assert button.cget("text") == "Words to learn"
+    assert group_menu(app) == ["(all)", "1"], group_menu(app)
+
+
+def test_direction_button_switches_and_reloads_groups():
+    g = book("flash_german", all_=[])
+    g.sheets.append(learn_tab(["eins;one;1;yes;", "zwei;two;2;;"]))
+    app = start_app(g)
+    button = app["direction_button"]
+    assert button.cget("text") == F2T, button.cget("text")
+    assert group_menu(app) == ["(all)", "2"], group_menu(app)
+    button.invoke()
+    assert app["selected_direction"].get() == T2F and button.cget("text") == T2F
+    assert group_menu(app) == ["(all)", "1", "2"], group_menu(app)
+    assert card(app)[0].startswith("Translation"), card(app)
+    button.invoke()
+    assert button.cget("text") == F2T
+    assert group_menu(app) == ["(all)", "2"], group_menu(app)
+    assert card(app) == ("Foreign (2)", "zwei"), card(app)
+
+
 def test_empty_card_text_hints_at_other_direction():
     app = start_app(book("flash_english", ["x (y);z;1"]))
     app["remove_word"]()

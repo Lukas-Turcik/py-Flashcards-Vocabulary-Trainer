@@ -73,6 +73,23 @@ def add_control(frame, column, label, variable, options, command, width=16):
     dropdown.grid(row=1, column=column, padx=10)
     return dropdown
 
+def add_toggle(frame, column, label, variable, options, command, width=16):
+    """
+    A label with a button below it that shows the chosen one of two options;
+    each click switches to the other option and updates the app like a dropdown would.
+    """
+    options = list(options)
+
+    def switch():
+        variable.set(options[1 - options.index(variable.get())])
+        command(variable.get())
+
+    Label(frame, text=label, font=("Ariel",10), bg=BACKGROUND_COLOR).grid(row=0, column=column, sticky="w", padx=10)
+    button = Button(frame, textvariable=variable, command=switch, font=("Ariel",12,"bold"), width=width,
+                    cursor="hand2")
+    button.grid(row=1, column=column, padx=10)
+    return button
+
 foreign = ""
 translation = ""
 chosen_level = ""
@@ -532,9 +549,9 @@ selected_level = StringVar(value=ALL_GROUPS)
 selected_direction = StringVar(value=DIRECTIONS[0])
 selected_timer = StringVar(value=TIMER_STOPPED)
 language_dropdown = add_control(controls, 0, "Source File:", selected_language, languages, load_language)
-scope_dropdown = add_control(controls, 1, "Scope:", selected_scope, SCOPES, change_scope)
+scope_button = add_toggle(controls, 1, "Scope:", selected_scope, SCOPES, change_scope)
 level_dropdown = add_control(controls, 2, "Level/Group:", selected_level, [ALL_GROUPS], choose_group)
-direction_dropdown = add_control(card_controls, 0, "Direction:", selected_direction, DIRECTIONS, change_direction, width=22)
+direction_button = add_toggle(card_controls, 0, "Direction:", selected_direction, DIRECTIONS, change_direction, width=22)
 timer_dropdown = add_control(card_controls, 1, "Time in Seconds:", selected_timer, TIMER_OPTIONS, change_timer, width=24)
 
 load_language(selected_language.get())
