@@ -31,6 +31,8 @@ import warnings as warnmod
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # the project folder
 HEADER = ["foreign", "translation", "level"]
+F2T, T2F = "Foreign -> Translation", "Translation -> Foreign"
+LEARN_HEADER = HEADER + [F2T, T2F]  # words_to_learn as the app saves it
 
 
 # ------------------------------------------------------------- fake gspread ---
@@ -40,10 +42,11 @@ class WorksheetNotFound(Exception):
 
 
 class FakeSheet:
-    def __init__(self, title, rows=(), row_count=1000):
+    def __init__(self, title, rows=(), row_count=1000, col_count=26):
         self.title = title
         self.grid = [[str(c) for c in r] for r in rows]
         self._row_count = max(row_count, len(self.grid))
+        self._col_count = col_count
         self.updates = 0
         self.fail = False
 
@@ -51,8 +54,15 @@ class FakeSheet:
     def row_count(self):
         return self._row_count
 
+    @property
+    def col_count(self):
+        return self._col_count
+
     def add_rows(self, rows):
         self._row_count += rows
+
+    def add_cols(self, cols):
+        self._col_count += cols
 
     def get_all_values(self):
         rows = [list(r) for r in self.grid]
@@ -67,7 +77,7 @@ class FakeSheet:
         assert range_name == "A1", range_name
         values = [list(v) for v in values]
         json.dumps(values)                                # the real client sends JSON
-        if len(values) > self._row_count:
+        if len(values) > self._row_count or any(len(v) > self._col_count for v in values):
             raise Exception("Range exceeds grid limits")  # the real API refuses this too
         written = [[str(c) for c in v] + (self.grid[i][len(v):] if i < len(self.grid) else [])
                    for i, v in enumerate(values)]
@@ -95,7 +105,7 @@ class FakeBook:
 
     def add_worksheet(self, title, rows, cols, index=None):
         assert all(s.title != title for s in self.sheets), f"tab {title} exists already"
-        sheet = FakeSheet(title, row_count=rows)
+        sheet = FakeSheet(title, row_count=rows, col_count=cols)
         self.sheets.append(sheet)
         return sheet
 
@@ -181,6 +191,18 @@ def start_app(*books, key=True, auth_error=None):
     app = ns["get_word"].__globals__
     windows.append(app["window"])
     return app
+
+
+def marks(sheet):
+    """{(foreign, level): (learned Foreign -> Translation, learned Translation -> Foreign)} as saved."""
+    rows = sheet.get_all_values()
+    first, second = rows[0].index(F2T), rows[0].index(T2F)
+    return {(r[0], r[2]): (r[first], r[second]) for r in rows[1:] if r[0]}
+
+
+def learn_tab(rows):
+    """A words_to_learn tab that has the learned columns: 'foreign;translation;level;F2T;T2F'."""
+    return FakeSheet("words_to_learn", [LEARN_HEADER] + [r.split(";") for r in rows])
 
 
 def card(app):
@@ -274,6 +296,7 @@ def test_only_learn_tab_fills_all_tab():
     g = book("flash_german", ["eins;one;1", "zwei;two;2"])
     start_app(g)
     assert g.tab("words_to_learn_all").words() == ["eins;one;1", "zwei;two;2"]
+    assert g.tab("words_to_learn_all").get_all_values()[0] == HEADER
     assert g.tab("words_to_learn").words() == ["eins;one;1", "zwei;two;2"]
 
 
@@ -288,7 +311,7 @@ def test_brand_new_file_with_default_tab():
     g = book("flash_french", other_tabs=["Tabelle1"])
     app = start_app(g)
     assert [s.title for s in g.sheets] == ["Tabelle1", "words_to_learn", "words_to_learn_all"]
-    assert g.tab("words_to_learn").get_all_values() == [HEADER]
+    assert g.tab("words_to_learn").get_all_values() == [LEARN_HEADER]
     assert card(app) == ("No words left to learn", "Well done!"), card(app)
 
 
@@ -317,7 +340,7 @@ def test_header_case_blank_rows_and_bad_levels():
                         ["", "orphan", "1", ""],         # no word: skipped
                         ["vier", "four", "Unit 3", ""]]  # text level: kept
     app = start_app(g)
-    assert sorted(map(tuple, app["df_learn"].values.tolist())) == [("drei", "three", "2"), ("eins", "one", "1"), ("vier", "four", "Unit 3")]
+    assert sorted(map(tuple, app["df_learn"][HEADER].values.tolist())) == [("drei", "three", "2"), ("eins", "one", "1"), ("vier", "four", "Unit 3")]
 
 
 def test_missing_column_is_reported_not_crashing():
@@ -337,7 +360,13 @@ def test_learning_saves_to_sheet_and_keeps_other_level():
     g = book("flash_german", BANK, all_=BANK)
     app = start_app(g)
     show(app, "bank", "1")
-    app["remove_word"]()
+    app["remove_word"]()                       # learned Foreign -> Translation: still listed
+    assert g.tab("words_to_learn").words() == BANK, g.tab("words_to_learn").words()
+    assert marks(g.tab("words_to_learn")) == {("bank", "1"): ("yes", ""), ("bank", "2"): ("", ""),
+                                              ("haus", "1"): ("", "")}, marks(g.tab("words_to_learn"))
+    set_direction(app, T2F)
+    show(app, "bank", "1")
+    app["remove_word"]()                       # learned both ways: it leaves the list
     assert g.tab("words_to_learn").words() == ["bank;lavicka;2", "haus;dom;1"], g.tab("words_to_learn").words()
     assert g.tab("words_to_learn_all").words() == BANK
 
@@ -350,6 +379,7 @@ def test_save_failure_keeps_the_word():
     app["remove_word"]()
     assert errors() and "could not be saved" in errors()[0], errors()
     assert len(app["df_learn"]) == 3
+    assert (app["df_learn"][F2T] == "").all()
     assert g.tab("words_to_learn").words() == BANK
 
 
@@ -376,7 +406,7 @@ def test_selected_level_empties_falls_back():
     app["remove_word"]()
     app["remove_word"]()
     infos = [m for kind, m in dialogs if kind == "info"]
-    assert infos and "No words left in '1'" in infos[-1], dialogs
+    assert infos and "No words left to learn in '1' (Foreign -> Translation)" in infos[-1], dialogs
     assert app["selected_level"].get() == "(all)"
     assert group_menu(app) == ["(all)", "2"], group_menu(app)
     assert card(app)[1] == "drei", card(app)
@@ -417,6 +447,7 @@ def test_text_and_number_levels_saved_with_right_type():
     sent = {row[0]: row[2] for row in g.tab("words_to_learn").last_values[1:] if row[0]}
     assert sent["dog"] == "animals" and sent["zehn"] == 10 and sent["drei"] == 2, sent
     assert type(sent["zehn"]) is int
+    assert [row[3:] for row in g.tab("words_to_learn").last_values if row[0] == "cat"] == [["yes", ""]]
 
 
 def test_same_group_after_save_and_reload():
@@ -426,7 +457,8 @@ def test_same_group_after_save_and_reload():
     app["remove_word"]()
     app["load_language"]("german")
     assert group_menu(app) == ["(all)", "1", "2", "10", "animals", "Colors"], group_menu(app)
-    assert len(app["df_learn"]) == 6
+    assert len(app["df_learn"]) == 7
+    assert len(app["current_words"]()) == 6                # cat is learned this way
     assert app["sync_to_all"]() == 0
 
 
@@ -506,6 +538,8 @@ def test_wrong_in_all_words_puts_word_back():
     assert sent["cat"] == "animals" and sent["zehn"] == 10 and type(sent["zehn"]) is int, sent
     assert g.tab("words_to_learn_all").words() == ARCHIVE       # archive untouched
     assert len(app["df_learn"]) == 3
+    # it had left the list, so it was learned both ways: back for this direction only
+    assert marks(g.tab("words_to_learn"))[("cat", "animals")] == ("", "yes"), marks(g.tab("words_to_learn"))
 
 
 def test_wrong_in_all_words_word_already_listed():
@@ -543,15 +577,21 @@ def test_wrong_in_all_words_save_fails_keeps_card():
 def test_learned_word_comes_back_after_review():
     g = book("flash_german", ["eins;one;1"])
     app = start_app(g)
-    app["remove_word"]()                       # learned
+    app["remove_word"]()                       # learned Foreign -> Translation
+    set_direction(app, T2F)
+    assert card(app) == ("Translation (1)", "one"), card(app)
+    app["remove_word"]()                       # and Translation -> Foreign
     assert g.tab("words_to_learn").words() == []
     set_scope(app, "All Words")
-    assert card(app) == ("Foreign (1)", "eins"), card(app)
-    app["wrong_answer"]()                      # forgotten again
+    assert card(app) == ("Translation (1)", "one"), card(app)
+    app["wrong_answer"]()                      # forgotten again, this way round
     assert g.tab("words_to_learn").words() == ["eins;one;1"], g.tab("words_to_learn").words()
+    assert marks(g.tab("words_to_learn")) == {("eins", "1"): ("yes", "")}, marks(g.tab("words_to_learn"))
     set_scope(app, "Words to Learn")
-    assert card(app) == ("Foreign (1)", "eins"), card(app)
+    assert card(app) == ("Translation (1)", "one"), card(app)
     assert str(app["right_button"]["state"]) == "normal"
+    set_direction(app, F2T)                    # still known this way
+    assert card(app) == ("No words left to learn", "Well done!"), card(app)
 
 
 # ---------------------------------------------- direction and timer ---
@@ -586,7 +626,7 @@ ONE = ["zwei;two;2"]
 
 def test_starts_stopped_and_never_turns_by_itself():
     app = start_app(book("flash_german", ONE))
-    assert app["selected_timer"].get() == "Stopped"
+    assert app["selected_timer"].get() == "Stopped (click to flip card)"
     assert app["selected_direction"].get() == "Foreign -> Translation"
     pump(app, 1.3)
     assert card(app) == ("Foreign (2)", "zwei"), card(app)
@@ -608,7 +648,7 @@ def test_timer_counts_down_and_turns_card():
 def test_stopping_the_timer_mid_countdown():
     app = start_app(book("flash_german", ONE))
     set_timer(app, "1")
-    set_timer(app, "Stopped")
+    set_timer(app, "Stopped (click to flip card)")
     assert countdown_text(app) == ""
     pump(app, 1.4)
     assert card(app)[0] == "Foreign (2)", card(app)
@@ -750,11 +790,92 @@ def test_plain_word_has_no_note_and_is_centred():
     assert abs(middle - app["CARD_HEIGHT"] / 2) <= 3, (middle, app["CARD_HEIGHT"])
 
 
-def test_empty_card_text_has_no_note():
+def test_empty_card_text_hints_at_other_direction():
     app = start_app(book("flash_english", ["x (y);z;1"]))
     app["remove_word"]()
     assert card(app) == ("No words left to learn", "Well done!"), card(app)
+    assert note_text(app) == "(More to learn in the other Direction)", note_text(app)
+    set_direction(app, T2F)
+    assert card(app) == ("Translation (1)", "z"), card(app)
+    app["remove_word"]()
+    assert card(app) == ("No words left to learn", "Well done!"), card(app)
     assert note_text(app) == ""
+
+
+# ------------------------------------------ learned in both directions ---
+
+def test_each_direction_has_its_own_words_and_groups():
+    g = book("flash_german", all_=[])
+    g.sheets.append(learn_tab(["eins;one;1;yes;", "zwei;two;2;;yes", "drei;three;2;;"]))
+    app = start_app(g)
+    assert group_menu(app) == ["(all)", "2"], group_menu(app)
+    assert sorted(app["current_words"]()["foreign"]) == ["drei", "zwei"]
+    set_direction(app, T2F)
+    assert group_menu(app) == ["(all)", "1", "2"], group_menu(app)
+    assert sorted(app["current_words"]()["foreign"]) == ["drei", "eins"]
+    set_scope(app, "All Words")                # every word, whatever is learned
+    assert group_menu(app) == ["(all)", "1", "2"], group_menu(app)
+    assert len(app["current_words"]()) == 3
+
+
+def test_direction_change_skips_word_learned_that_way():
+    g = book("flash_german", all_=[])
+    g.sheets.append(learn_tab(["eins;one;1;;yes", "zwei;two;2;;"]))
+    app = start_app(g)
+    app["choose_group"]("1")
+    assert card(app) == ("Foreign (1)", "eins"), card(app)
+    set_direction(app, T2F)                    # eins is learned this way already
+    assert app["selected_level"].get() == "(all)"
+    assert group_menu(app) == ["(all)", "2"], group_menu(app)
+    assert card(app) == ("Translation (2)", "two"), card(app)
+    assert not [m for kind, m in dialogs if kind == "info"], dialogs
+
+
+def test_tab_without_learned_columns_gets_them():
+    g = book("flash_german", all_=["eins;one;1", "zwei;two;1"])
+    g.sheets.append(FakeSheet("words_to_learn", [HEADER, ["eins", "one", "1"], ["zwei", "two", "1"]], col_count=3))
+    app = start_app(g)
+    assert len(app["current_words"]()) == 2
+    show(app, "eins", "1")
+    app["remove_word"]()
+    tab = g.tab("words_to_learn")
+    assert tab.get_all_values()[0] == LEARN_HEADER, tab.get_all_values()[0]
+    assert marks(tab) == {("eins", "1"): ("yes", ""), ("zwei", "1"): ("", "")}, marks(tab)
+    assert tab.col_count == 5
+
+
+def test_yes_in_any_case_counts_other_text_does_not():
+    g = book("flash_german", all_=[])
+    g.sheets.append(learn_tab(["a;1;1; YES ;", "b;2;1;Yes;", "c;3;1;no;", "d;4;1;x;"]))
+    app = start_app(g)
+    assert sorted(app["current_words"]()["foreign"]) == ["c", "d"]
+    show(app, "c", "1")
+    app["remove_word"]()
+    assert marks(g.tab("words_to_learn")) == {("a", "1"): ("yes", ""), ("b", "1"): ("yes", ""),
+                                              ("c", "1"): ("yes", ""), ("d", "1"): ("", "")}
+
+
+def test_archive_gets_only_the_words():
+    g = book("flash_german", all_=[])
+    g.sheets.append(learn_tab(["eins;one;1;yes;"]))
+    start_app(g)
+    tab = g.tab("words_to_learn_all")
+    assert tab.get_all_values() == [HEADER, ["eins", "one", "1"]], tab.get_all_values()
+
+
+def test_wrong_in_all_words_clears_only_this_direction():
+    g = book("flash_german", all_=["eins;one;1"])
+    g.sheets.append(learn_tab(["eins;one;1;yes;"]))
+    app = start_app(g)
+    set_scope(app, "All Words")
+    on_card(app, "eins", "one", "1")
+    app["wrong_answer"]()                      # forgotten Foreign -> Translation
+    assert marks(g.tab("words_to_learn")) == {("eins", "1"): ("", "")}, marks(g.tab("words_to_learn"))
+    before = g.tab("words_to_learn").updates
+    set_direction(app, T2F)
+    on_card(app, "eins", "one", "1")
+    app["wrong_answer"]()                      # still to learn this way: nothing to save
+    assert g.tab("words_to_learn").updates == before
 
 
 def run_all():

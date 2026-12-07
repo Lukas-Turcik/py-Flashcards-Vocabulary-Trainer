@@ -21,7 +21,11 @@ ALL_GROUPS = "(all)"              # Level/Group choice that mixes every level an
 COLUMNS = ["foreign", "translation", "level"]
 KEY_COLS = ["foreign", "level"]  # a word is identified by its spelling *and* its level/group
 DIRECTIONS = ["Foreign -> Translation", "Translation -> Foreign"]  # which side the card shows first
-TIMER_STOPPED = "Stopped"
+# words_to_learn has one more column per direction, named like the direction:
+# 'yes' once the word is learned that way, empty while it is still to learn.
+LEARNED = "yes"
+LEARN_COLUMNS = COLUMNS + DIRECTIONS
+TIMER_STOPPED = "Stopped (click to flip card)"
 TIMER_OPTIONS = [TIMER_STOPPED] + [str(seconds) for seconds in range(1, 16)]  # Time in Seconds dropdown
 COUNTDOWN_COLOR = "#3A7D63"
 TITLE_FONT = ("Ariel",22,"italic")
@@ -160,6 +164,16 @@ def stop_countdown():
     canvas.itemconfig(countdown, text="")
 
 def change_direction(_direction):
+    """
+    Show the current word from the other side. In 'Words to Learn' each direction
+    has its own words still to learn, so the Level/Group list is reloaded, and a
+    word already learned in the new direction makes way for another one.
+    """
+    if SCOPES[scope()] == LEARN_SHEET:
+        if card_side is None or (foreign, chosen_level) not in keys_of(current_words()):
+            start_cards()
+            return
+        set_group_options(groups_of(current_words()))
     if card_side is not None:
         show_front()  # the same word again, now from the other side
 
@@ -178,6 +192,8 @@ def show_empty_state():
         title_text, word_text = "No words in this file yet", "Add some!"
     else:
         title_text, word_text = "No words left to learn", "Well done!"
+        if not words_left(other_direction()).empty:
+            word_text += " (More to learn in the other Direction)"
     canvas.itemconfig(canvas_image, image=front_img)
     set_card_text(title_text, word_text, "black")
     right_button.config(state="disabled")
@@ -202,7 +218,8 @@ def get_word():
         chosen_level = level()
     else:
         # The last word of the chosen level/group has just been learned.
-        messagebox.showinfo("Flashy", f"No words left in '{level()}'.\nThe app continues with all levels/groups.")
+        messagebox.showinfo("Flashy", f"No words left to learn in '{level()}' ({direction()}).\n"
+                                      "The app continues with all levels/groups.")
         selected_level.set(ALL_GROUPS)
         chosen_level = random.choice(available_levels)
     set_group_options(available_levels)
@@ -257,24 +274,32 @@ def find_languages(client):
         languages[name] = file["id"]
     return dict(sorted(languages.items()))
 
-def empty_words():
-    return pd.DataFrame({name: pd.Series(dtype="object") for name in COLUMNS})
+def empty_words(columns=COLUMNS):
+    return pd.DataFrame({name: pd.Series(dtype="object") for name in columns})
 
-def read_words(sheet):
+def read_words(sheet, learned=False):
     """
     Read one tab into a words table. A tab that does not exist yet (None) counts
     as empty. Levels are kept as text, so they can be numbers or group names.
     Blank rows and rows without a word or a level are skipped.
+    With learned=True (the words_to_learn tab) the table also gets a column per
+    direction: 'yes' (in any case) counts as learned, anything else as not yet;
+    a missing column counts as nothing learned yet.
     """
+    columns = LEARN_COLUMNS if learned else COLUMNS
     rows = sheet.get_all_values() if sheet is not None else []
     if not rows:
-        return empty_words()
+        return empty_words(columns)
     words = pd.DataFrame(rows[1:], columns=[str(name).strip().lower() for name in rows[0]])
     missing_columns = [name for name in COLUMNS if name not in words.columns]
     if missing_columns:
         raise ValueError(f"The first row of the tab '{sheet.title}' must name the columns "
                          f"{', '.join(COLUMNS)} (missing: {', '.join(missing_columns)}).")
-    words = words[COLUMNS].astype(str).apply(lambda column: column.str.strip())
+    for way in columns[len(COLUMNS):]:
+        words[way] = words[way.lower()] if way.lower() in words.columns else ""
+    words = words[columns].astype(str).apply(lambda column: column.str.strip())
+    for way in columns[len(COLUMNS):]:
+        words[way] = [LEARNED if value.lower() == LEARNED else "" for value in words[way]]
     words["level"] = words["level"].map(normalise_level)
     usable = (words["foreign"] != "") & (words["level"] != "")
     skipped = words[~usable & ((words["foreign"] != "") | (words["translation"] != ""))]
@@ -283,22 +308,41 @@ def read_words(sheet):
     return words[usable].reset_index(drop=True)
 
 def write_words(book, sheet_title, words):
-    """Replace the contents of one tab with a words table, creating the tab if needed."""
+    """
+    Replace the contents of one tab with a words table, creating the tab if needed.
+    words_to_learn gets the learned columns too, words_to_learn_all only the words.
+    """
+    columns = LEARN_COLUMNS if sheet_title == LEARN_SHEET else COLUMNS
     try:
         sheet = book.worksheet(sheet_title)
     except gspread.WorksheetNotFound:
-        sheet = book.add_worksheet(title=sheet_title, rows=1000, cols=len(COLUMNS))
-    values = [COLUMNS] + [[row.foreign, row.translation, level_cell(row.level)] for row in words.itertuples()]
+        sheet = book.add_worksheet(title=sheet_title, rows=1000, cols=len(columns))
+    values = [list(columns)] + [[foreign_text, translation_text, level_cell(level_text), *learned]
+                                for foreign_text, translation_text, level_text, *learned
+                                in words[columns].itertuples(index=False, name=None)]
     if len(values) > sheet.row_count:
         sheet.add_rows(len(values) - sheet.row_count)
+    if len(columns) > sheet.col_count:
+        sheet.add_cols(len(columns) - sheet.col_count)
     # Blank out what is left below the new list in the same call, so the tab is
     # never empty half-way through a save.
-    blanks = [[""] * len(COLUMNS)] * (sheet.row_count - len(values))
+    blanks = [[""] * len(columns)] * (sheet.row_count - len(values))
     sheet.update(values + blanks, range_name="A1")
 
 def keys_of(df):
     """The (foreign, level) pairs of a words table, as a set."""
     return set(map(tuple, df[KEY_COLS].to_numpy()))
+
+def with_learned_columns(words):
+    """A copy of a words table with an empty learned column for each direction."""
+    words = words.copy()
+    for way in DIRECTIONS:
+        words[way] = ""
+    return words
+
+def words_left(way):
+    """The words in words_to_learn not yet learned in the direction way."""
+    return df_learn[df_learn[way] != LEARNED]
 
 def sync_to_all():
     """
@@ -310,7 +354,7 @@ def sync_to_all():
 
     # Identify rows in df_learn that are not yet in df_all
     known = keys_of(df_all)
-    missing = df_learn[[key not in known for key in map(tuple, df_learn[KEY_COLS].to_numpy())]].copy()
+    missing = df_learn[[key not in known for key in map(tuple, df_learn[KEY_COLS].to_numpy())]][COLUMNS].copy()
 
     if not missing.empty:
         # Update df_all in memory
@@ -333,18 +377,18 @@ def load_language(language):
         book = client.open_by_key(languages[language])
         tabs = {sheet.title: sheet for sheet in book.worksheets()}
         df_all = read_words(tabs.get(ALL_SHEET))
-        df_learn = read_words(tabs.get(LEARN_SHEET))
+        df_learn = read_words(tabs.get(LEARN_SHEET), learned=True)
 
         # Neither tab has to exist yet: in a new file you only fill in
         # 'words_to_learn', and 'words_to_learn_all' is filled from it below.
         if LEARN_SHEET not in tabs:
-            df_learn = df_all.copy()
+            df_learn = with_learned_columns(df_all)
             write_words(book, LEARN_SHEET, df_learn)
         if ALL_SHEET not in tabs:
             write_words(book, ALL_SHEET, df_all)
         sync_to_all()
     except Exception as error:
-        df_all, df_learn = empty_words(), empty_words()
+        df_all, df_learn = empty_words(), empty_words(LEARN_COLUMNS)
         messagebox.showerror("Flashy", f"Could not load '{FILE_PREFIX}{language}':\n{error}")
 
     start_cards()
@@ -361,44 +405,64 @@ def start_cards():
     get_word()
 
 def current_words():
-    """The words the cards come from: the tab chosen in the Scope dropdown."""
-    return df_all if SCOPES[scope()] == ALL_SHEET else df_learn
+    """
+    The words the cards come from: the tab chosen in the Scope dropdown. In
+    'Words to Learn' only the words not yet learned in the chosen direction.
+    """
+    return df_all if SCOPES[scope()] == ALL_SHEET else words_left(direction())
+
+def this_word():
+    """Which rows of words_to_learn hold the word on the card (this word at this level only:
+    the same word may be listed at another level with another meaning)."""
+    return (df_learn["foreign"] == foreign) & (df_learn["level"] == chosen_level)
 
 def remove_word():
+    """
+    Green OK: in 'Words to Learn' the word is learned in the chosen direction,
+    which is saved as 'yes' in its column. Learned both ways, it leaves the list.
+    """
     global df_learn
-    global foreign
     if SCOPES[scope()] == ALL_SHEET:
         # Reviewing 'All Words' never deletes anything: that tab keeps every word.
         get_word()
         return
-    # Drop this word at this level only: the same word may be listed at
-    # another level with another meaning.
-    keep = (df_learn["foreign"] != foreign) | (df_learn["level"] != chosen_level)
+    updated = df_learn.copy()
+    updated.loc[this_word(), direction()] = LEARNED
+    learned_both_ways = (updated[DIRECTIONS] == LEARNED).all(axis=1)
+    updated = updated[~learned_both_ways].reset_index(drop=True)
     try:
-        write_words(book, LEARN_SHEET, df_learn[keep])
+        write_words(book, LEARN_SHEET, updated)
     except Exception as error:
         messagebox.showerror("Flashy", f"Your progress could not be saved to Google Sheets, "
                                        f"so the word stays in the list:\n{error}")
         return
-    df_learn = df_learn[keep].copy()
+    df_learn = updated
     get_word()
 
 def wrong_answer():
-    """Red X: show the next card. In 'All Words', also put the word back on the learning list."""
+    """Red X: show the next card. In 'All Words', also put the word back on the learning list
+    for the chosen direction."""
     if SCOPES[scope()] == ALL_SHEET and not relearn_word():
         return
     get_word()
 
 def relearn_word():
     """
-    Add the word on the card back to the 'words_to_learn' tab, unless it is
-    there already. Returns False if it could not be saved.
+    Put the word on the card back on the 'words_to_learn' tab for the chosen
+    direction: clear its 'yes' there, or add the word again if it has left the
+    list (then it was learned both ways, so the other direction stays learned).
+    Returns False if it could not be saved.
     """
     global df_learn
-    if (foreign, chosen_level) in keys_of(df_learn):
-        return True
-    word_row = pd.DataFrame([{"foreign": foreign, "translation": translation, "level": chosen_level}])
-    updated = word_row if df_learn.empty else pd.concat([df_learn, word_row], ignore_index=True)
+    if this_word().any():
+        if not (df_learn.loc[this_word(), direction()] == LEARNED).any():
+            return True  # still to learn this way
+        updated = df_learn.copy()
+        updated.loc[this_word(), direction()] = ""
+    else:
+        word_row = pd.DataFrame([{"foreign": foreign, "translation": translation, "level": chosen_level,
+                                  direction(): "", other_direction(): LEARNED}])[LEARN_COLUMNS]
+        updated = word_row if df_learn.empty else pd.concat([df_learn, word_row], ignore_index=True)
     try:
         write_words(book, LEARN_SHEET, updated)
     except Exception as error:
@@ -425,7 +489,7 @@ wrong_button = Button(image=wrong_image, highlightthickness=0,command=wrong_answ
 wrong_button.grid(row=3, column=0)
 
 nested_dict = {}
-df_all, df_learn = empty_words(), empty_words()
+df_all, df_learn = empty_words(), empty_words(LEARN_COLUMNS)
 
 def level():
     return selected_level.get()
@@ -435,6 +499,9 @@ def scope():
 
 def direction():
     return selected_direction.get()
+
+def other_direction():
+    return DIRECTIONS[1 - DIRECTIONS.index(direction())]
 
 def timer():
     return selected_timer.get()
@@ -468,7 +535,7 @@ language_dropdown = add_control(controls, 0, "Source File:", selected_language, 
 scope_dropdown = add_control(controls, 1, "Scope:", selected_scope, SCOPES, change_scope)
 level_dropdown = add_control(controls, 2, "Level/Group:", selected_level, [ALL_GROUPS], choose_group)
 direction_dropdown = add_control(card_controls, 0, "Direction:", selected_direction, DIRECTIONS, change_direction, width=22)
-timer_dropdown = add_control(card_controls, 1, "Time in Seconds:", selected_timer, TIMER_OPTIONS, change_timer)
+timer_dropdown = add_control(card_controls, 1, "Time in Seconds:", selected_timer, TIMER_OPTIONS, change_timer, width=24)
 
 load_language(selected_language.get())
 

@@ -11,38 +11,38 @@ Click on the card to turn it over and see the translation, or let a timer turn i
 
 <img src="Screenshots/flashcard_back.png" alt="Back of the same flashcard: the translation" width="450"><br>
 
-If you knew the translation, you can click on the right green OK button and the word is removed from your list of words to learn. If you click on the red X, the word is kept in the list and will be displayed for review again.
+If you knew the translation, you can click on the right green OK button and the word is marked as learned in that direction (see *Direction* below). Once you know it both ways, it is removed from your list of words to learn. If you click on the red X, the word is kept in the list and will be displayed for review again.
 
 On the top of the GUI, there are two rows of dropdowns. The first row chooses which words you get:
 
 - **Source File:** the Google Sheet to learn from, one per language (see below). `flash_german` appears as `german`.
-- **Scope:** *Words to Learn* shows the words you still have to learn, and the green OK button removes a word from that list. *All Words* shows every word you have ever added, for a review: the green OK button means you still know the word, the red X means you forgot it and puts it back into `words_to_learn`. Nothing is ever removed from *All Words*.
-- **Level/Group:** the levels or groups that occur in the chosen source file and scope, numbers first, then names. *(all)* mixes all of them. The list is reloaded whenever you change the source file or the scope, and choosing an entry shows a new card right away.
+- **Scope:** *Words to Learn* shows the words you still have to learn in the chosen direction, and the green OK button marks a word as learned in that direction. *All Words* shows every word you have ever added, for a review: the green OK button means you still know the word, the red X means you forgot it and puts it back into `words_to_learn` for the chosen direction. Nothing is ever removed from *All Words*.
+- **Level/Group:** the levels or groups that occur in the chosen source file and scope, numbers first, then names. In *Words to Learn* only the ones with words still to learn in the chosen direction are listed. *(all)* mixes all of them. The list is reloaded whenever you change the source file, the scope or the direction, and choosing an entry shows a new card right away.
 
-When you have learned the last word of the chosen level/group, the app tells you and continues with *(all)*.
+When you have learned the last word of the chosen level/group in the chosen direction, the app tells you and continues with *(all)*.
 
 The second row controls how each card is shown:
 
-- **Direction:** *Foreign -> Translation* shows the foreign word first, *Translation -> Foreign* shows the translation first, so you can practise both ways. Changing it shows the current word again from the other side.
-- **Time in Seconds:** *Stopped* (the setting when the app starts) means the card only turns when you click on it. Choose a number from 1 to 15 and a countdown appears at the top of the card; at zero the card turns over by itself. Every new card starts the countdown again. Choose *Stopped* to stop it.
+- **Direction:** *Foreign -> Translation* shows the foreign word first, *Translation -> Foreign* shows the translation first, so you can practise both ways. Each direction is learned on its own: a word leaves *Words to Learn* only once you know it both ways. Changing the direction shows the current word again from the other side, or another word if you have already learned this one that way.
+- **Time in Seconds:** *Stopped (click to flip card)* (the setting when the app starts) means the card only turns when you click on it. Choose a number from 1 to 15 and a countdown appears at the top of the card; at zero the card turns over by itself. Every new card starts the countdown again. Choose *Stopped (click to flip card)* to stop it.
 
 ## Where do I get my words to learn from?
 Your words live in Google Sheets, one file per language, so you can use the app on several computers and add words from any browser. Every Google Sheet whose name starts with `flash_` is one language, and the rest of its name is shown in the Source File dropdown: `flash_german` appears as `german`, `flash_english` as `english`.
 
 Each file has two tabs (sheets):
 
-- **`words_to_learn`**: this is the one you fill in. The first row names the columns `foreign`, `translation` and `level`, followed by one word per row:
+- **`words_to_learn`**: this is the one you fill in. The first row names the columns `foreign`, `translation` and `level`, followed by one word per row. The app adds two more columns, `Foreign -> Translation` and `Translation -> Foreign`: `yes` means the word is learned in that direction, empty means it is still to learn. Leave them empty when you add words:
 
-  | foreign | translation | level |
-  |---|---|---|
-  | der Leim | lepidlo | 1 |
-  | einschärfen | vštepovať / pripomínať | 1 |
-  | wohl | dobre / asi / pravdepodobne | 2 |
-  | die Wirtschaft (Die Wirtschaft wächst.) | ekonomika (Ekonomika rastie.) | Unit 5 |
+  | foreign | translation | level | Foreign -> Translation | Translation -> Foreign |
+  |---|---|---|---|---|
+  | der Leim | lepidlo | 1 | yes | |
+  | einschärfen | vštepovať / pripomínať | 1 | | |
+  | wohl | dobre / asi / pravdepodobne | 2 | | yes |
+  | die Wirtschaft (Die Wirtschaft wächst.) | ekonomika (Ekonomika rastie.) | Unit 5 | | |
 
-  First column is the foreign word, second column the translation and third column is the level or group: a number (1, 2, 3, ...) or any text, such as `animals` or `Unit 3`. The same word may appear at different levels with different meanings. Anything in brackets, such as an example sentence in `economy (The economy is the world of money)`, is shown on the card on its own line, a bit smaller than the word. Keep other content out of this tab: the app rewrites its first three columns when you learn a word, so notes in a fourth column would end up next to the wrong word.
+  First column is the foreign word, second column the translation and third column is the level or group: a number (1, 2, 3, ...) or any text, such as `animals` or `Unit 3`. The same word may appear at different levels with different meanings. Anything in brackets, such as an example sentence in `economy (The economy is the world of money)`, is shown on the card on its own line, a bit smaller than the word. You may type `yes` into a learned column yourself, or delete it to learn the word that way again. Keep other content out of this tab: the app rewrites its first five columns when you learn a word, so notes in a sixth column would end up next to the wrong word.
 
-- **`words_to_learn_all`**: created and filled by the app. It contains all the words you have been trying to learn since the start. The words that you click on OK on the Flashcard are deleted from `words_to_learn`, but they stay here. The _all tab comes in handy in case you would like to review again the words you (or your kid in my case) believe you know already 😉 Choose *All Words* in the Scope dropdown to go through them: every word you click the red X on goes back into `words_to_learn`.
+- **`words_to_learn_all`**: created and filled by the app. It contains all the words you have been trying to learn since the start. The words that you have learned both ways are deleted from `words_to_learn`, but they stay here. The _all tab comes in handy in case you would like to review again the words you (or your kid in my case) believe you know already 😉 Choose *All Words* in the Scope dropdown to go through them: every word you click the red X on goes back into `words_to_learn` for the chosen direction.
 
 When adding new words, you add them only into the `words_to_learn` tab. New words are copied into `words_to_learn_all` when you start the app or choose the language in the dropdown, so that they are saved for repeated review. Changes you make in the sheet while the app is running show up the next time you choose that language or start the app.
 
