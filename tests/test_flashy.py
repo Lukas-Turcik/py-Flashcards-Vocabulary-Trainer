@@ -626,7 +626,7 @@ ONE = ["zwei;two;2"]
 
 def test_starts_stopped_and_never_turns_by_itself():
     app = start_app(book("flash_german", ONE))
-    assert app["selected_timer"].get() == "Stopped (Click to flip Cards)"
+    assert app["selected_timer"].get() == "Stopped (click to flip Cards)"
     assert app["selected_direction"].get() == "Foreign -> Translation"
     pump(app, 1.3)
     assert card(app) == ("Foreign (2)", "zwei"), card(app)
@@ -648,7 +648,7 @@ def test_timer_counts_down_and_turns_card():
 def test_stopping_the_timer_mid_countdown():
     app = start_app(book("flash_german", ONE))
     set_timer(app, "1")
-    set_timer(app, "Stopped (Click to flip Cards)")
+    set_timer(app, "Stopped (click to flip Cards)")
     assert countdown_text(app) == ""
     pump(app, 1.4)
     assert card(app)[0] == "Foreign (2)", card(app)
@@ -765,7 +765,11 @@ def test_split_brackets_rules():
     assert split("wohl") == ("wohl", "")
     assert split("a (b) (c)") == ("a", "(b)\n(c)")
     assert split("(only brackets)") == ("(only brackets)", "")
-    assert split("x(y)") == ("x", "(y)")
+    assert split("x(y)") == ("x(y)", "")                     # no space before the bracket: one line
+    assert split("Lass(t) los!") == ("Lass(t) los!", "")
+    assert split("Lass(t) los! (Let go!)") == ("Lass(t) los!", "(Let go!)")
+    assert split("a (b)(c) (d)") == ("a", "(b)(c)\n(d)")
+    assert split("  wohl  (well)  ") == ("wohl", "(well)")
 
 
 def test_title_word_note_stacked_with_blank_rows():

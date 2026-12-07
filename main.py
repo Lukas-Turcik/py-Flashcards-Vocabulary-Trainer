@@ -25,7 +25,7 @@ DIRECTIONS = ["Foreign -> Translation", "Translation -> Foreign"]  # which side 
 # 'yes' once the word is learned that way, empty while it is still to learn.
 LEARNED = "yes"
 LEARN_COLUMNS = COLUMNS + DIRECTIONS
-TIMER_STOPPED = "Stopped (Click to flip Cards)"
+TIMER_STOPPED = "Stopped (click to flip Cards)"
 TIMER_OPTIONS = [TIMER_STOPPED] + [str(seconds) for seconds in range(1, 16)]  # Time in Seconds dropdown
 COUNTDOWN_COLOR = "#3A7D63"
 TITLE_FONT = ("Ariel",22,"italic")
@@ -107,12 +107,14 @@ def card_sides():
 def split_brackets(text):
     """
     'economy (The economy is the world of money)' -> ('economy', '(The economy is the world of money)').
-    Several brackets each get a line of their own.
+    Only a bracket after a space starts a new line, and several of them each get a line
+    of their own. A bracket right after a letter, as in 'Lass(t) los!', stays where it is.
     """
-    main, bracket, rest = text.partition("(")
-    if not bracket or not main.strip():
-        return text.strip(), ""
-    return main.strip(), re.sub(r"\s*\(", "\n(", bracket + rest).strip()
+    text = text.strip()
+    match = re.search(r"\s\(", text)
+    if not match:
+        return text, ""
+    return text[:match.start()].strip(), re.sub(r"\s+\(", "\n(", text[match.start():].strip())
 
 def set_card_text(title_text, word_text, color):
     """Write title, word and its bracket text on the card."""
