@@ -73,6 +73,8 @@ class FakeSheet:
         rows = [list(r) for r in self.grid]
         while rows and all(c == "" for c in rows[-1]):   # the API omits trailing empty rows
             rows.pop()
+        if not rows:
+            return [[]]                                   # gspread's answer for an empty tab
         width = max((len(r) for r in rows), default=0)
         return [r + [""] * (width - len(r)) for r in rows]
 
@@ -339,6 +341,19 @@ def test_empty_learn_tab_loads_without_an_error():
     assert card(app) == ("No words left to learn", "Well done!"), card(app)
     set_scope(app, "All Words")
     assert card(app) == ("Foreign (1)", "eins"), card(app)
+
+
+def test_empty_tabs_load_like_missing_ones():
+    g = book("flash_german", all_=["eins;one;1"], other_tabs=["words_to_learn"])  # tab made, nothing typed
+    app = start_app(g)
+    assert not errors(), errors()
+    assert card(app) == ("No words left to learn", "Well done!"), card(app)
+    set_scope(app, "All Words")
+    assert card(app) == ("Foreign (1)", "eins"), card(app)
+    g = book("flash_french", other_tabs=["words_to_learn"])                       # brand-new file
+    app = start_app(g)
+    assert not errors(), errors()
+    assert g.tab("words_to_learn_all").get_all_values() == [HEADER]
 
 
 def test_sync_twice_writes_nothing_new():
@@ -1073,6 +1088,31 @@ def test_tab_deleted_by_hand_is_recreated_on_save():
     assert g.tab("words_to_learn").words() == ["eins;one;1"], g.tab("words_to_learn").words()
     assert marks(g.tab("words_to_learn")) == {("eins", "1"): ("", "yes")}, marks(g.tab("words_to_learn"))
     assert not errors(), errors()
+
+
+def test_tab_cleared_by_hand_counts_as_empty():
+    g = book("flash_german", ["eins;one;1"], all_=["eins;one;1"])
+    app = start_app(g)
+    g.tab("words_to_learn").grid = []          # everything deleted in the browser, header too
+    before = g.tab("words_to_learn").updates
+    show(app, "eins", "1")
+    app["remove_word"]()                       # like a word deleted by hand: nothing to save
+    assert not errors(), errors()
+    assert g.tab("words_to_learn").updates == before
+    assert card(app) == ("No words left to learn", "Well done!"), card(app)
+
+
+def test_level_with_leading_zero_matches_what_is_saved():
+    g = book("flash_german", ["eins;one;01", "zwei;two;01"], all_=["eins;one;01", "zwei;two;01"])
+    app = start_app(g)
+    assert group_menu(app) == ["(all)", "1"], group_menu(app)
+    level = app["df_learn"]["level"][0]        # the level the cards use
+    show(app, "eins", level)
+    app["remove_word"]()                       # saves the level as the number 1
+    show(app, "zwei", level)
+    app["remove_word"]()                       # must still find zwei in the tab
+    assert marks(g.tab("words_to_learn")) == {("eins", "1"): ("yes", ""),
+                                              ("zwei", "1"): ("yes", "")}, marks(g.tab("words_to_learn"))
 
 
 def test_green_ok_reads_the_tab_once_and_writes_once():

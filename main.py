@@ -265,8 +265,11 @@ def get_word():
 
 # ---------------------------- Levels and groups ------------------------------- #
 def normalise_level(text):
-    """'2.0' (how a number may come out of a sheet) becomes '2'; text stays as it is."""
-    return text.split(".")[0] if re.fullmatch(r"-?\d+\.0+", text) else text
+    """
+    A whole number is kept the way level_cell() saves it: '2.0' and '02' (how a
+    number may come out of a sheet) become '2'. Text stays as it is.
+    """
+    return str(int(text.split(".")[0])) if re.fullmatch(r"-?\d+(\.0+)?", text) else text
 
 def level_cell(level_text):
     """Save whole-number levels as numbers in the sheet, everything else as text."""
@@ -312,8 +315,9 @@ def empty_words(columns=COLUMNS):
 
 def read_words(sheet, learned=False):
     """
-    Read one tab into a words table. A tab that does not exist yet (None) counts
-    as empty. Levels are kept as text, so they can be numbers or group names.
+    Read one tab into a words table. A tab that does not exist yet (None) or has
+    nothing in it counts as empty. Levels are kept as text, so they can be numbers
+    or group names.
     Blank rows and rows without a word or a level are skipped.
     With learned=True (the words_to_learn tab) the table also gets a column per
     direction: 'yes' (in any case) counts as learned, anything else as not yet;
@@ -321,7 +325,7 @@ def read_words(sheet, learned=False):
     """
     columns = LEARN_COLUMNS if learned else COLUMNS
     rows = sheet.get_all_values() if sheet is not None else []
-    if not rows:
+    if not any(str(cell).strip() for row in rows for cell in row):  # an empty tab reads as [[]]
         return empty_words(columns)
     words = pd.DataFrame(rows[1:], columns=[str(name).strip().lower() for name in rows[0]])
     missing_columns = [name for name in COLUMNS if name not in words.columns]
