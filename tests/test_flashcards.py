@@ -177,6 +177,7 @@ def start_app(*books, key=True, auth_error=None, entry="main.py"):
     """
     for w in windows:
         try:
+            w.update_idletasks()  # let the old app finish its idle tasks, such as OK and X back on
             w.destroy()
         except tkinter.TclError:
             pass
@@ -1136,6 +1137,30 @@ def test_wrong_in_all_words_still_to_learn_reads_nothing():
     on_card(app, "eins", "one", "1")
     app["wrong_answer"]()                      # still to learn this way: no save needed
     assert (learn.reads, learn.updates) == (0, 0), (learn.reads, learn.updates)
+
+
+# ------------------------------------------------- clicks during a save ---
+
+def test_double_click_on_ok_answers_only_one_card():
+    g = book("flash_german", ["eins;one;1", "zwei;two;1"], all_=["eins;one;1", "zwei;two;1"])
+    app = start_app(g)
+    learn, ok = g.tab("words_to_learn"), app["right_button"]
+    app["window"].update()
+    write = learn.update
+
+    def write_while_clicked_again(values, range_name=None, raw=True):
+        learn.update = write
+        write(values, range_name, raw)
+        # the second click of a double-click comes in while the app still waits for the sheet
+        for event in ("<Enter>", "<ButtonPress-1>", "<ButtonRelease-1>"):
+            ok.event_generate(event, when="tail")
+
+    learn.update = write_while_clicked_again
+    show(app, "eins", "1")
+    ok.invoke()                                # the first click
+    app["window"].update()                     # the clicks that came in meanwhile, then idle tasks
+    assert list(marks(learn).values()).count(("yes", "")) == 1, marks(learn)
+    assert str(ok["state"]) == "normal"        # OK works again for the next card
 
 
 def run_all():

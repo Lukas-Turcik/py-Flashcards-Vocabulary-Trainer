@@ -473,8 +473,11 @@ def save_learn(change, problem):
     and one write, which takes a little longer than writing alone.
     Shows 'problem' and changes nothing if the tab could not be read or written;
     returns False only then.
+    OK and X are off while the app waits for the sheet, so a click that comes in
+    meanwhile, such as the second half of a double-click, does not answer the next card.
     """
     global df_learn
+    set_answer_buttons("disabled")
     try:
         sheet = open_sheet(book, LEARN_SHEET)  # deleted by hand: counts as an empty tab
         fresh = read_words(sheet, learned=True)
@@ -484,8 +487,22 @@ def save_learn(change, problem):
     except Exception as error:
         messagebox.showerror("Flashcards", f"{problem}\n{error}")
         return False
+    finally:
+        # Tk handles the clicks that came in meanwhile before it runs idle tasks,
+        # so those clicks still find the buttons off.
+        window.after_idle(release_answer_buttons)
     df_learn = fresh if updated is None else updated
     return True
+
+def set_answer_buttons(state):
+    """Switch the green OK and the red X on ('normal') or off ('disabled')."""
+    right_button.config(state=state)
+    wrong_button.config(state=state)
+
+def release_answer_buttons():
+    """OK and X on again after a save, unless the card says there is no word left to answer."""
+    if card_side is not None:
+        set_answer_buttons("normal")
 
 def remove_word():
     """
