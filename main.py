@@ -38,7 +38,7 @@ IMAGE_SCALE = (3, 4)  # show the card and button pictures at 3/4 of their size, 
 
 # ---------------------------- UI SETUP ------------------------------- #
 window = Tk()
-window.title("Flashy")
+window.title("Flashcards")
 
 def report_error(error_type, error, error_traceback):
     """
@@ -47,7 +47,7 @@ def report_error(error_type, error, error_traceback):
     """
     if sys.stderr:
         traceback.print_exception(error_type, error, error_traceback)
-    messagebox.showerror("Flashy", f"Something unexpected went wrong:\n{error_type.__name__}: {error}\n\n"
+    messagebox.showerror("Flashcards", f"Something unexpected went wrong:\n{error_type.__name__}: {error}\n\n"
                                    "The app keeps running. If it happens again, restart it.")
 
 window.report_callback_exception = report_error
@@ -251,7 +251,7 @@ def get_word():
         chosen_level = level()
     else:
         # The last word of the chosen level/group has just been learned.
-        messagebox.showinfo("Flashy", f"No words left to learn in '{level()}' ({direction()}).\n"
+        messagebox.showinfo("Flashcards", f"No words left to learn in '{level()}' ({direction()}).\n"
                                       "The app continues with all levels/groups.")
         selected_level.set(ALL_GROUPS)
         chosen_level = random.choice(available_levels)
@@ -340,15 +340,21 @@ def read_words(sheet, learned=False):
         print(f"Skipped {len(skipped)} row(s) in '{sheet.title}' without a word or a level.")
     return words[usable].reset_index(drop=True)
 
-def write_words(book, sheet_title, words):
+def open_sheet(book, sheet_title):
+    """The tab of that name, or None if the file has not got it (any more)."""
+    try:
+        return book.worksheet(sheet_title)
+    except gspread.WorksheetNotFound:
+        return None
+
+def write_words(book, sheet_title, words, sheet):
     """
-    Replace the contents of one tab with a words table, creating the tab if needed.
+    Replace the contents of one tab with a words table. The caller passes the tab
+    it has looked up already, or None when the file has not got it: then it is created.
     words_to_learn gets the learned columns too, words_to_learn_all only the words.
     """
     columns = LEARN_COLUMNS if sheet_title == LEARN_SHEET else COLUMNS
-    try:
-        sheet = book.worksheet(sheet_title)
-    except gspread.WorksheetNotFound:
+    if sheet is None:
         sheet = book.add_worksheet(title=sheet_title, rows=1000, cols=len(columns))
     values = [list(columns)] + [[foreign_text, translation_text, level_cell(level_text), *learned]
                                 for foreign_text, translation_text, level_text, *learned
@@ -387,7 +393,9 @@ def sync_to_all():
 
     # Identify rows in df_learn that are not yet in df_all
     known = keys_of(df_all)
-    missing = df_learn[[key not in known for key in map(tuple, df_learn[KEY_COLS].to_numpy())]][COLUMNS].copy()
+    new_rows = pd.Series([key not in known for key in map(tuple, df_learn[KEY_COLS].to_numpy())],
+                         dtype=bool, index=df_learn.index)
+    missing = df_learn.loc[new_rows, COLUMNS].copy()
 
     if not missing.empty:
         # Update df_all in memory
@@ -398,7 +406,7 @@ def sync_to_all():
         # Deduplicate on the same key
         df_all = df_all.drop_duplicates(subset=KEY_COLS).reset_index(drop=True)
         # Save the result back to the sheet
-        write_words(book, ALL_SHEET, df_all)
+        write_words(book, ALL_SHEET, df_all, open_sheet(book, ALL_SHEET))
         print(f"Copied {len(missing)} new word(s) from {LEARN_SHEET} to {ALL_SHEET}.")
 
     return len(missing)
@@ -416,13 +424,13 @@ def load_language(language):
         # 'words_to_learn', and 'words_to_learn_all' is filled from it below.
         if LEARN_SHEET not in tabs:
             df_learn = with_learned_columns(df_all)
-            write_words(book, LEARN_SHEET, df_learn)
+            write_words(book, LEARN_SHEET, df_learn, None)
         if ALL_SHEET not in tabs:
-            write_words(book, ALL_SHEET, df_all)
+            write_words(book, ALL_SHEET, df_all, None)
         sync_to_all()
     except Exception as error:
         df_all, df_learn = empty_words(), empty_words(LEARN_COLUMNS)
-        messagebox.showerror("Flashy", f"Could not load '{FILE_PREFIX}{language}':\n{error}")
+        messagebox.showerror("Flashcards", f"Could not load '{FILE_PREFIX}{language}':\n{error}")
 
     start_cards()
 
@@ -444,32 +452,59 @@ def current_words():
     """
     return df_all if SCOPES[scope()] == ALL_SHEET else words_left(direction())
 
-def this_word():
-    """Which rows of words_to_learn hold the word on the card (this word at this level only:
-    the same word may be listed at another level with another meaning)."""
-    return (df_learn["foreign"] == foreign) & (df_learn["level"] == chosen_level)
+def this_word(words=None):
+    """Which rows of a words_to_learn table hold the word on the card (this word at this
+    level only: the same word may be listed at another level with another meaning).
+    Without a table it looks in df_learn, the list the cards come from."""
+    if words is None:
+        words = df_learn
+    return (words["foreign"] == foreign) & (words["level"] == chosen_level)
+
+def save_learn(change, problem):
+    """
+    Save a change to the 'words_to_learn' tab, starting from what the tab holds now,
+    so words and marks you edited there by hand are kept. change() gets the table as
+    read back and returns the table to save, or None when there is nothing to save.
+    df_learn becomes what the sheet holds afterwards. A save is one look-up, one read
+    and one write, which takes a little longer than writing alone.
+    Shows 'problem' and changes nothing if the tab could not be read or written;
+    returns False only then.
+    """
+    global df_learn
+    try:
+        sheet = open_sheet(book, LEARN_SHEET)  # deleted by hand: counts as an empty tab
+        fresh = read_words(sheet, learned=True)
+        updated = change(fresh)
+        if updated is not None:
+            write_words(book, LEARN_SHEET, updated, sheet)
+    except Exception as error:
+        messagebox.showerror("Flashcards", f"{problem}\n{error}")
+        return False
+    df_learn = fresh if updated is None else updated
+    return True
 
 def remove_word():
     """
     Green OK: in 'Words to learn' the word is learned in the chosen direction,
     which is saved as 'yes' in its column. Learned both ways, it leaves the list.
     """
-    global df_learn
     if SCOPES[scope()] == ALL_SHEET:
         # Reviewing 'All Words' never deletes anything: that tab keeps every word.
         get_word()
         return
-    updated = df_learn.copy()
-    updated.loc[this_word(), direction()] = LEARNED
-    learned_both_ways = (updated[DIRECTIONS] == LEARNED).all(axis=1)
-    updated = updated[~learned_both_ways].reset_index(drop=True)
-    try:
-        write_words(book, LEARN_SHEET, updated)
-    except Exception as error:
-        messagebox.showerror("Flashy", f"Your progress could not be saved to Google Sheets, "
-                                       f"so the word stays in the list:\n{error}")
+
+    def learn(words):
+        rows = this_word(words)
+        if not rows.any():
+            return None  # the word is no longer in the tab: don't put it back there
+        words = words.copy()
+        words.loc[rows, direction()] = LEARNED
+        learned_both_ways = (words[DIRECTIONS] == LEARNED).all(axis=1)
+        return words[~learned_both_ways].reset_index(drop=True)
+
+    if not save_learn(learn, "Your progress could not be saved to Google Sheets, "
+                             "so the word stays in the list:"):
         return
-    df_learn = updated
     get_word()
 
 def wrong_answer():
@@ -484,25 +519,26 @@ def relearn_word():
     Put the word on the card back on the 'words_to_learn' tab for the chosen
     direction: clear its 'yes' there, or add the word again if it has left the
     list (then it was learned both ways, so the other direction stays learned).
+    A word that is to learn this way already needs no save: nothing is written.
     Returns False if it could not be saved.
     """
-    global df_learn
-    if this_word().any():
-        if not (df_learn.loc[this_word(), direction()] == LEARNED).any():
-            return True  # still to learn this way
-        updated = df_learn.copy()
-        updated.loc[this_word(), direction()] = ""
-    else:
+    rows = this_word()
+    if rows.any() and not (df_learn.loc[rows, direction()] == LEARNED).any():
+        return True  # still to learn this way: nothing to read and nothing to save
+
+    def put_back(words):
+        rows = this_word(words)
+        if rows.any():
+            if not (words.loc[rows, direction()] == LEARNED).any():
+                return None  # it is to learn this way in the tab already
+            words = words.copy()
+            words.loc[rows, direction()] = ""
+            return words
         word_row = pd.DataFrame([{"foreign": foreign, "translation": translation, "level": chosen_level,
                                   direction(): "", other_direction(): LEARNED}])[LEARN_COLUMNS]
-        updated = word_row if df_learn.empty else pd.concat([df_learn, word_row], ignore_index=True)
-    try:
-        write_words(book, LEARN_SHEET, updated)
-    except Exception as error:
-        messagebox.showerror("Flashy", f"The word could not be put back on your learning list:\n{error}")
-        return False
-    df_learn = updated
-    return True
+        return word_row if words.empty else pd.concat([words, word_row], ignore_index=True)
+
+    return save_learn(put_back, "The word could not be put back on your learning list:")
 
 def rebuild_nested_dict():
     global nested_dict
@@ -562,7 +598,7 @@ def center_window():
 def give_up(message):
     """Show a start-up problem and close the app."""
     window.withdraw()
-    messagebox.showerror("Flashy", message)
+    messagebox.showerror("Flashcards", message)
     window.destroy()
     raise SystemExit(1)
 

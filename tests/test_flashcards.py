@@ -2,7 +2,7 @@
 
 Run them from the project folder with either of:
 
-    python tests/test_flashy.py
+    python tests/test_flashcards.py
     python -m pytest tests
 
 No Google key, no internet and none of your real sheets are needed: a fake
@@ -48,7 +48,9 @@ class FakeSheet:
         self._row_count = max(row_count, len(self.grid))
         self._col_count = col_count
         self.updates = 0
-        self.fail = False
+        self.reads = 0
+        self.fail = False       # the next write fails
+        self.fail_read = False  # the next read fails
 
     @property
     def row_count(self):
@@ -65,6 +67,9 @@ class FakeSheet:
         self._col_count += cols
 
     def get_all_values(self):
+        if self.fail_read:
+            raise ConnectionError("no internet (simulated)")
+        self.reads += 1
         rows = [list(r) for r in self.grid]
         while rows and all(c == "" for c in rows[-1]):   # the API omits trailing empty rows
             rows.pop()
@@ -174,7 +179,7 @@ def start_app(*books, key=True, auth_error=None, entry="main.py"):
         except tkinter.TclError:
             pass
     windows.clear()
-    work = tempfile.mkdtemp(prefix="flashy_test_")
+    work = tempfile.mkdtemp(prefix="flashcards_test_")
     work_folders.append(work)
     shutil.copy(os.path.join(REPO, "main.py"), work)
     shutil.copy(os.path.join(REPO, "Flashcards.pyw"), work)
@@ -191,7 +196,7 @@ def start_app(*books, key=True, auth_error=None, entry="main.py"):
     try:
         ns = runpy.run_path(os.path.join(work, entry), run_name="__main__")
         if entry == "Flashcards.pyw":
-            ns = ns["flashy"]
+            ns = ns["flashcards"]
     finally:
         os.chdir(previous_folder)
     app = ns["get_word"].__globals__
@@ -325,6 +330,15 @@ def test_all_tab_grows_past_its_grid():
     g = book("flash_german", ["a;1;1", "b;2;1", "c;3;1", "d;4;1"], all_=["a;1;1"], all_rows=2)
     start_app(g)
     assert g.tab("words_to_learn_all").words() == ["a;1;1", "b;2;1", "c;3;1", "d;4;1"]
+
+
+def test_empty_learn_tab_loads_without_an_error():
+    g = book("flash_german", [], all_=["eins;one;1"])   # every word learned, or the tab emptied by hand
+    app = start_app(g)
+    assert not errors(), errors()
+    assert card(app) == ("No words left to learn", "Well done!"), card(app)
+    set_scope(app, "All Words")
+    assert card(app) == ("Foreign (1)", "eins"), card(app)
 
 
 def test_sync_twice_writes_nothing_new():
@@ -961,6 +975,127 @@ def test_wrong_in_all_words_clears_only_this_direction():
     on_card(app, "eins", "one", "1")
     app["wrong_answer"]()                      # still to learn this way: nothing to save
     assert g.tab("words_to_learn").updates == before
+
+
+# ------------------------------------------ hand edits while the app runs ---
+
+def edited_by_hand(sheet, rows):
+    """The words_to_learn tab as someone has just changed it in the browser:
+    'foreign;translation;level;F2T;T2F' rows."""
+    sheet.grid = [list(LEARN_HEADER)] + [r.split(";") for r in rows]
+
+
+def test_word_added_by_hand_survives_a_save():
+    g = book("flash_german", ["eins;one;1"], all_=["eins;one;1"])
+    app = start_app(g)
+    edited_by_hand(g.tab("words_to_learn"), ["eins;one;1;;", "drei;three;Unit 3;;"])
+    show(app, "eins", "1")
+    app["remove_word"]()                       # green OK: saved on top of the new word
+    assert g.tab("words_to_learn").words() == ["eins;one;1", "drei;three;Unit 3"], g.tab("words_to_learn").words()
+    assert marks(g.tab("words_to_learn")) == {("eins", "1"): ("yes", ""),
+                                              ("drei", "Unit 3"): ("", "")}, marks(g.tab("words_to_learn"))
+    assert sorted(app["df_learn"]["foreign"]) == ["drei", "eins"], app["df_learn"]["foreign"].tolist()
+    assert group_menu(app) == ["(all)", "Unit 3"], group_menu(app)   # the new level is offered
+    assert card(app) == ("Foreign (Unit 3)", "drei"), card(app)      # and its word is shown
+    assert g.tab("words_to_learn_all").words() == ["eins;one;1"]     # a save leaves the archive alone
+
+
+def test_marks_edited_by_hand_survive_a_save():
+    g = book("flash_german", all_=[])
+    g.sheets.append(learn_tab(["eins;one;1;;", "zwei;two;1;yes;", "drei;three;1;;"]))
+    app = start_app(g)
+    # in the browser: zwei put back to learn, drei marked as learned
+    edited_by_hand(g.tab("words_to_learn"), ["eins;one;1;;", "zwei;two;1;;", "drei;three;1;yes;"])
+    show(app, "eins", "1")
+    app["remove_word"]()
+    assert marks(g.tab("words_to_learn")) == {("eins", "1"): ("yes", ""), ("zwei", "1"): ("", ""),
+                                              ("drei", "1"): ("yes", "")}, marks(g.tab("words_to_learn"))
+    assert sorted(app["df_learn"]["foreign"]) == ["drei", "eins", "zwei"], app["df_learn"]["foreign"].tolist()
+    assert card(app)[1] == "zwei", card(app)   # the only one left to learn this way
+
+
+def test_word_deleted_by_hand_is_not_put_back():
+    g = book("flash_german", ["eins;one;1", "zwei;two;2"], all_=["eins;one;1", "zwei;two;2"])
+    app = start_app(g)
+    before = g.tab("words_to_learn").updates
+    edited_by_hand(g.tab("words_to_learn"), ["zwei;two;2;;"])   # eins deleted in the browser
+    show(app, "eins", "1")
+    app["remove_word"]()                       # nothing to mark: nothing to write either
+    assert g.tab("words_to_learn").updates == before
+    assert g.tab("words_to_learn").words() == ["zwei;two;2"], g.tab("words_to_learn").words()
+    assert not errors(), errors()
+    assert app["df_learn"]["foreign"].tolist() == ["zwei"]
+    assert card(app) == ("Foreign (2)", "zwei"), card(app)
+
+
+def test_word_readded_by_hand_is_not_added_twice():
+    g = book("flash_german", [], all_=["eins;one;1"])
+    app = start_app(g)
+    set_scope(app, "All Words")
+    before = g.tab("words_to_learn").updates
+    edited_by_hand(g.tab("words_to_learn"), ["eins;one;1;;"])   # typed back in the browser
+    on_card(app, "eins", "one", "1")
+    app["wrong_answer"]()                      # X: it is on the list again already
+    assert g.tab("words_to_learn").updates == before
+    assert g.tab("words_to_learn").words() == ["eins;one;1"], g.tab("words_to_learn").words()
+    assert len(app["df_learn"]) == 1
+    assert not errors(), errors()
+
+
+def test_read_failure_before_a_save_shows_the_error():
+    g = book("flash_german", ["eins;one;1"], all_=["eins;one;1"])
+    app = start_app(g)
+    before = g.tab("words_to_learn").updates
+    g.tab("words_to_learn").fail_read = True
+    show(app, "eins", "1")
+    app["remove_word"]()
+    assert errors() and "could not be saved" in errors()[0], errors()
+    assert g.tab("words_to_learn").updates == before
+    assert len(app["df_learn"]) == 1 and (app["df_learn"][F2T] == "").all()
+    # the same for a first row that no longer names the columns
+    g.tab("words_to_learn").fail_read = False
+    g.tab("words_to_learn").grid = [["word", "meaning", "level"], ["eins", "one", "1"]]
+    app["remove_word"]()
+    assert "could not be saved" in errors()[-1] and "foreign" in errors()[-1], errors()
+    assert g.tab("words_to_learn").updates == before
+    assert (app["df_learn"][F2T] == "").all()
+
+
+def test_tab_deleted_by_hand_is_recreated_on_save():
+    g = book("flash_german", all_=["eins;one;1"])
+    g.sheets.append(learn_tab(["eins;one;1;yes;"]))
+    app = start_app(g)
+    set_scope(app, "All Words")
+    g.sheets = [s for s in g.sheets if s.title != "words_to_learn"]  # deleted in the browser
+    on_card(app, "eins", "one", "1")
+    app["wrong_answer"]()                      # X: forgotten again, back on the list
+    assert g.tab("words_to_learn").get_all_values()[0] == LEARN_HEADER
+    assert g.tab("words_to_learn").words() == ["eins;one;1"], g.tab("words_to_learn").words()
+    assert marks(g.tab("words_to_learn")) == {("eins", "1"): ("", "yes")}, marks(g.tab("words_to_learn"))
+    assert not errors(), errors()
+
+
+def test_green_ok_reads_the_tab_once_and_writes_once():
+    g = book("flash_german", ["eins;one;1", "zwei;two;1"], all_=["eins;one;1", "zwei;two;1"])
+    app = start_app(g)
+    learn, archive = g.tab("words_to_learn"), g.tab("words_to_learn_all")
+    archive_before = (archive.reads, archive.updates)
+    learn.reads, learn.updates = 0, 0
+    show(app, "eins", "1")
+    app["remove_word"]()
+    assert (learn.reads, learn.updates) == (1, 1), (learn.reads, learn.updates)
+    assert (archive.reads, archive.updates) == archive_before   # never touched by a save
+
+
+def test_wrong_in_all_words_still_to_learn_reads_nothing():
+    g = book("flash_german", ["eins;one;1"], all_=["eins;one;1"])
+    app = start_app(g)
+    set_scope(app, "All Words")
+    learn = g.tab("words_to_learn")
+    learn.reads, learn.updates = 0, 0
+    on_card(app, "eins", "one", "1")
+    app["wrong_answer"]()                      # still to learn this way: no save needed
+    assert (learn.reads, learn.updates) == (0, 0), (learn.reads, learn.updates)
 
 
 def run_all():

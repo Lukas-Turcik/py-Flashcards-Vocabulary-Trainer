@@ -44,9 +44,11 @@ Each file has two tabs (sheets):
 
 - **`words_to_learn_all`**: created and filled by the app. It contains all the words you have been trying to learn since the start. The words that you have learned both ways are deleted from `words_to_learn`, but they stay here. The _all tab comes in handy in case you would like to review again the words you (or your kid in my case) believe you know already 😉 Switch the Scope button to *All Words* to go through them: every word you click the red X on goes back into `words_to_learn` for the chosen direction.
 
-When adding new words, you add them only into the `words_to_learn` tab. New words are copied into `words_to_learn_all` when you start the app or choose the language in the dropdown, so that they are saved for repeated review. Changes you make in the sheet while the app is running show up the next time you choose that language or start the app.
+When adding new words, you add them only into the `words_to_learn` tab. New words are copied into `words_to_learn_all` when you start the app or choose the language in the dropdown, so that they are saved for repeated review.
 
-Don't run the app on two computers at the same time: each one saves its whole list, so the one that saves last wins.
+Changes you make in the `words_to_learn` tab while the app is running are not lost. Before every save the app reads that tab again, puts your click into what it finds there and saves the result. So words you add, translations you correct and `yes` marks you type or delete are picked up at the next save, and a word you have just added appears in the cards and in the Level/Group dropdown as soon as you click the green OK or the red X. Reading the tab first is why a save takes a moment longer than it used to. The `words_to_learn_all` tab is left alone while you learn: new words are copied into it only when you start the app or choose the language in the dropdown.
+
+Two computers at the same time are no longer much of a problem: every save starts from what the sheet holds at that moment, so each one keeps what the other has saved before it. Only two saves at the very same moment can still clash.
 
 ### Example word lists
 The `data` folder of this project holds a small German–Slovak example as two CSV files, `words_to_learn.csv` and `words_to_learn_all.csv`, with the same three columns separated by `;`. The app itself does not read them: they are an offline example of the format, and a quick way to fill a new language file. To use one, open your new `flash_*` Google Sheet, choose *File → Import → Upload*, pick `data/words_to_learn.csv`, select *Insert new sheet(s)* and set the separator to *Custom* `;`. Then rename the new tab to `words_to_learn`.
@@ -71,6 +73,6 @@ The app logs in to Google with a *service account*: a robot user with a key file
 # Tests
 The `tests` folder contains automated tests for the app. They use a fake Google Sheets, so they need no key and no internet, and they never touch your real word lists. Run them from the project folder:
 
-    python tests/test_flashy.py
+    python tests/test_flashcards.py
 
 The last line tells you how many tests passed. A full run takes about a minute, because some tests wait for the countdown. If you have pytest installed, `python -m pytest tests` works too.
