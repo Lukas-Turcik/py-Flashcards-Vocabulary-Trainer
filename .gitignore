@@ -1,5 +1,8 @@
 # Google key of the app's service account: anyone who has it can edit your word lists
 service_account.json
 
+# your choices of source files, levels, scope and direction, for the next start
+settings.json
+
 __pycache__/
 .pytest_cache/

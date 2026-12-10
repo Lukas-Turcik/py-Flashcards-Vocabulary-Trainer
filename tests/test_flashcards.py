@@ -170,10 +170,11 @@ work_folders = []
 atexit.register(lambda: [shutil.rmtree(folder, ignore_errors=True) for folder in work_folders])
 
 
-def start_app(*books, key=True, auth_error=None, entry="main.py"):
+def start_app(*books, key=True, auth_error=None, entry="main.py", settings=None):
     """
     Start a fresh copy of the app on the given fake Google Sheets; returns its globals.
     entry="Flashcards.pyw" starts it the way a double-click on the launcher does.
+    settings is what an earlier run left in settings.json: a dict, or raw text.
     """
     for w in windows:
         try:
@@ -190,6 +191,9 @@ def start_app(*books, key=True, auth_error=None, entry="main.py"):
     if key:
         with open(os.path.join(work, "service_account.json"), "w") as fh:
             fh.write("{}")
+    if settings is not None:
+        with open(os.path.join(work, "settings.json"), "w", encoding="utf-8") as fh:
+            fh.write(settings if isinstance(settings, str) else json.dumps(settings))
     state["client"] = FakeClient(books)
     state["auth_error"] = auth_error
     dialogs.clear()
@@ -224,15 +228,36 @@ def card(app):
     return (canvas.itemcget(app["title"], "text"), canvas.itemcget(app["word"], "text"))
 
 
-def show(app, foreign, level):
+def show(app, foreign, level, file=None):
+    """Put a word on the card; its file is the (first) loaded one unless given."""
     app["foreign"] = foreign
     app["chosen_level"] = level
+    app["chosen_file"] = file or next(iter(app["books"]), "")
 
 
 def group_menu(app):
-    menu = app["level_dropdown"]["menu"]
-    last = menu.index("end")
-    return [] if last is None else [menu.entrycget(i, "label") for i in range(last + 1)]
+    """The Level/Group list as it opens: '(all)', then the levels."""
+    return ["(all)"] + app["level_list"].options
+
+
+def choose_files(app, *names):
+    """Tick these source files and close the list."""
+    app["file_list"].choose(list(names))
+
+
+def choose_groups(app, *groups):
+    """Tick these levels/groups and close the list."""
+    app["level_list"].choose(list(groups))
+
+
+def chosen_groups(app):
+    return app["level_list"].get()
+
+
+def new_words_to_copy(app):
+    """How many words loading the files again would copy to words_to_learn_all."""
+    return sum(app["copy_new_words"](app["books"][name], app["learn_lists"][name], app["all_lists"][name])[1]
+               for name in app["books"])
 
 
 def set_scope(app, value):
@@ -280,7 +305,7 @@ def test_finds_only_flash_files_sorted():
     app = start_app(book("flash_german", ["eins;one;1"]), book("shopping list", ["x;y;1"]),
                     book("flash_english", ["cat;macka;1"]), book("notes flash_x", ["a;b;1"]))
     assert list(app["languages"]) == ["english", "german"], list(app["languages"])
-    assert app["selected_language"].get() == "english"
+    assert app["file_list"].get() == ["english"]
     assert card(app) == ("Foreign (1)", "cat"), card(app)
 
 
@@ -361,7 +386,7 @@ def test_sync_twice_writes_nothing_new():
     g = book("flash_german", ["eins;one;1"], all_=["eins;one;1"])
     app = start_app(g)
     assert g.tab("words_to_learn_all").updates == 0
-    assert app["sync_to_all"]() == 0
+    assert new_words_to_copy(app) == 0
 
 
 # ------------------------------------------------------- reading a sheet ---
@@ -423,13 +448,12 @@ def test_learning_last_word_then_switch_language():
     g = book("flash_german", ["eins;one;1"])
     e = book("flash_english", ["cat;macka;2"])
     app = start_app(g, e)            # english is first alphabetically
-    app["selected_language"].set("german")
-    app["load_language"]("german")
+    choose_files(app, "german")
     assert card(app)[1] == "eins", card(app)
     app["remove_word"]()
     assert card(app) == ("No words left to learn", "Well done!"), card(app)
     assert str(app["right_button"]["state"]) == "disabled"
-    app["load_language"]("english")
+    choose_files(app, "english")
     assert card(app) == ("Foreign (2)", "cat"), card(app)
     assert str(app["right_button"]["state"]) == "normal"
     assert str(app["wrong_button"]["state"]) == "normal"
@@ -438,12 +462,12 @@ def test_learning_last_word_then_switch_language():
 def test_selected_level_empties_falls_back():
     g = book("flash_german", ["eins;one;1", "zwei;two;1", "drei;three;2"])
     app = start_app(g)
-    app["choose_group"]("1")
+    choose_groups(app, "1")
     app["remove_word"]()
     app["remove_word"]()
     infos = [m for kind, m in dialogs if kind == "info"]
     assert infos and "No words left to learn in '1' (Foreign -> Translation)" in infos[-1], dialogs
-    assert app["selected_level"].get() == "(all)"
+    assert chosen_groups(app) == ["(all)"]
     assert group_menu(app) == ["(all)", "2"], group_menu(app)
     assert card(app)[1] == "drei", card(app)
 
@@ -463,12 +487,12 @@ GROUPS = ["cat;macka;animals", "zehn;ten;10", "eins;one;1", "red;cervena;Colors"
 def test_group_list_numbers_then_text():
     app = start_app(book("flash_german", GROUPS))
     assert group_menu(app) == ["(all)", "1", "2", "10", "animals", "Colors"], group_menu(app)
-    assert app["selected_level"].get() == "(all)"
+    assert chosen_groups(app) == ["(all)"]
 
 
 def test_choosing_a_group_shows_its_card_now():
     app = start_app(book("flash_german", GROUPS))
-    app["choose_group"]("animals")
+    choose_groups(app, "animals")
     assert card(app)[0] == "Foreign (animals)", card(app)
     assert card(app)[1] in ("cat", "dog"), card(app)
     app["flip_card"]()
@@ -491,11 +515,12 @@ def test_same_group_after_save_and_reload():
     app = start_app(g)
     show(app, "cat", "animals")
     app["remove_word"]()
-    app["load_language"]("german")
+    app["load_files"](["german"])              # loaded again from the sheet
+    app["start_cards"]()
     assert group_menu(app) == ["(all)", "1", "2", "10", "animals", "Colors"], group_menu(app)
     assert len(app["df_learn"]) == 7
     assert len(app["current_words"]()) == 6                # cat is learned this way
-    assert app["sync_to_all"]() == 0
+    assert new_words_to_copy(app) == 0
 
 
 # --------------------------------------------------------------- scope ---
@@ -506,7 +531,7 @@ def test_scope_all_words_uses_archive_tab():
     assert group_menu(app) == ["(all)", "1"], group_menu(app)
     set_scope(app, "All Words")
     assert group_menu(app) == ["(all)", "1", "2", "animals"], group_menu(app)
-    app["choose_group"]("animals")
+    choose_groups(app, "animals")
     assert card(app) == ("Foreign (animals)", "cat"), card(app)
 
 
@@ -526,12 +551,12 @@ def test_group_kept_or_reset_when_switching():
     g = book("flash_german", ["eins;one;1", "cat;macka;animals"])
     e = book("flash_english", ["one;jeden;1"])
     app = start_app(g, e)                      # english first
-    app["choose_group"]("1")
-    app["load_language"]("german")
-    assert app["selected_level"].get() == "1"  # german has level 1 too: kept
-    app["choose_group"]("animals")
-    app["load_language"]("english")
-    assert app["selected_level"].get() == "(all)", app["selected_level"].get()
+    choose_groups(app, "1")
+    choose_files(app, "german")
+    assert chosen_groups(app) == ["1"]         # german has level 1 too: kept
+    choose_groups(app, "animals")
+    choose_files(app, "english")
+    assert chosen_groups(app) == ["(all)"], chosen_groups(app)
     assert group_menu(app) == ["(all)", "1"], group_menu(app)
 
 
@@ -557,8 +582,9 @@ def test_empty_file_in_all_words_scope():
 ARCHIVE = ["eins;one;1", "cat;macka;animals", "zehn;ten;10"]
 
 
-def on_card(app, foreign, translation, level):
+def on_card(app, foreign, translation, level, file=None):
     app["foreign"], app["translation"], app["chosen_level"] = foreign, translation, level
+    app["chosen_file"] = file or next(iter(app["books"]), "")
 
 
 def test_wrong_in_all_words_puts_word_back():
@@ -937,10 +963,10 @@ def test_direction_change_skips_word_learned_that_way():
     g = book("flash_german", all_=[])
     g.sheets.append(learn_tab(["eins;one;1;;yes", "zwei;two;2;;"]))
     app = start_app(g)
-    app["choose_group"]("1")
+    choose_groups(app, "1")
     assert card(app) == ("Foreign (1)", "eins"), card(app)
     set_direction(app, T2F)                    # eins is learned this way already
-    assert app["selected_level"].get() == "(all)"
+    assert chosen_groups(app) == ["(all)"]
     assert group_menu(app) == ["(all)", "2"], group_menu(app)
     assert card(app) == ("Translation (2)", "two"), card(app)
     assert not [m for kind, m in dialogs if kind == "info"], dialogs
@@ -1161,6 +1187,265 @@ def test_double_click_on_ok_answers_only_one_card():
     app["window"].update()                     # the clicks that came in meanwhile, then idle tasks
     assert list(marks(learn).values()).count(("yes", "")) == 1, marks(learn)
     assert str(ok["state"]) == "normal"        # OK works again for the next card
+
+
+# --------------------------------------------- several files and levels ---
+
+GERMAN = ["eins;one;1", "hund;dog;animals"]
+ENGLISH = ["one;jeden;1", "cat;macka;animals"]
+
+
+def two_files():
+    """german and english, both ticked."""
+    g, e = book("flash_german", GERMAN, all_=GERMAN), book("flash_english", ENGLISH, all_=ENGLISH)
+    app = start_app(g, e)
+    choose_files(app, "english", "german")
+    return app, g, e
+
+
+def test_two_files_mix_their_words_and_levels():
+    app, g, e = two_files()
+    assert sorted(app["books"]) == ["english", "german"]
+    assert sorted(app["df_learn"]["foreign"]) == ["cat", "eins", "hund", "one"]
+    assert group_menu(app) == ["(all)", "1", "animals"], group_menu(app)   # level 1 of both: one entry
+    assert app["file_list"].text.get() == "english, german"
+    seen = set()
+    for _ in range(40):
+        app["get_word"]()
+        seen.add((app["chosen_file"], app["foreign"]))
+        assert card(app) == (f"Foreign ({app['chosen_file']}, {app['chosen_level']})", app["foreign"]), card(app)
+    assert seen == {("english", "one"), ("english", "cat"), ("german", "eins"), ("german", "hund")}, seen
+
+
+def test_card_names_the_file_only_when_several_are_ticked():
+    app, g, e = two_files()
+    app["flip_card"]()
+    assert card(app)[0].startswith(("Translation (english, ", "Translation (german, ")), card(app)
+    choose_files(app, "german")
+    assert card(app)[0] in ("Foreign (1)", "Foreign (animals)"), card(app)
+
+
+def test_ok_saves_only_to_the_word_s_own_file():
+    g = book("flash_german", ["bank;banka;1"], all_=["bank;banka;1"])
+    e = book("flash_english", ["bank;banka;1"], all_=["bank;banka;1"])     # the same word and level in both
+    app = start_app(g, e)
+    choose_files(app, "english", "german")
+    before = e.tab("words_to_learn").updates
+    show(app, "bank", "1", file="german")
+    app["remove_word"]()
+    assert marks(g.tab("words_to_learn")) == {("bank", "1"): ("yes", "")}, marks(g.tab("words_to_learn"))
+    assert e.tab("words_to_learn").updates == before
+    learned = sorted(zip(app["df_learn"]["file"], app["df_learn"][F2T]))
+    assert learned == [("english", ""), ("german", "yes")], learned
+
+
+def test_wrong_in_all_words_puts_the_word_back_into_its_own_file():
+    g = book("flash_german", [], all_=["bank;banka;1"])
+    e = book("flash_english", [], all_=["bank;banka;1"])
+    app = start_app(g, e)
+    choose_files(app, "english", "german")
+    set_scope(app, "All Words")
+    on_card(app, "bank", "banka", "1", file="english")
+    app["wrong_answer"]()
+    assert e.tab("words_to_learn").words() == ["bank;banka;1"], e.tab("words_to_learn").words()
+    assert g.tab("words_to_learn").words() == [], g.tab("words_to_learn").words()
+
+
+def test_several_levels_go_on_until_all_have_run_out():
+    app = start_app(book("flash_german", ["eins;one;1", "zwei;two;2", "drei;three;3"]))
+    choose_groups(app, "1", "2")
+    assert app["level_list"].text.get() == "1, 2"
+    first = app["chosen_level"]
+    assert first in ("1", "2"), first
+    other = "2" if first == "1" else "1"
+    app["remove_word"]()                       # this level has run out: the other goes on, no message
+    assert not [m for kind, m in dialogs if kind == "info"], dialogs
+    assert app["chosen_level"] == other and chosen_groups(app) == [other], (app["chosen_level"], chosen_groups(app))
+    app["remove_word"]()                       # now both have run out
+    infos = [m for kind, m in dialogs if kind == "info"]
+    assert infos and f"No words left to learn in '{other}'" in infos[-1], dialogs
+    assert chosen_groups(app) == ["(all)"]
+    assert card(app)[1] == "drei", card(app)
+
+
+def test_unticking_a_file_drops_its_words():
+    app, g, e = two_files()
+    before = (e.tab("words_to_learn").updates, e.tab("words_to_learn_all").updates)
+    choose_files(app, "german")
+    assert list(app["books"]) == ["german"]
+    assert sorted(app["df_learn"]["foreign"]) == ["eins", "hund"]
+    assert (e.tab("words_to_learn").updates, e.tab("words_to_learn_all").updates) == before
+
+
+def test_all_box_loads_every_file():
+    app = start_app(book("flash_german", GERMAN), book("flash_english", ENGLISH))
+    choose_files(app, "(all)")
+    assert sorted(app["books"]) == ["english", "german"]
+    assert app["file_list"].get() == ["(all)"] and app["file_list"].text.get() == "(all)"
+
+
+def test_empty_files_in_all_words_scope():
+    app = start_app(book("flash_german", [], all_=[]), book("flash_english", [], all_=[]))
+    choose_files(app, "(all)")
+    set_scope(app, "All Words")
+    assert card(app) == ("No words in these files yet", "Add some!"), card(app)
+
+
+def test_file_that_cannot_be_loaded_is_named_and_tried_again():
+    g = book("flash_german", GERMAN)
+    e = book("flash_english")
+    e.sheets.append(FakeSheet("words_to_learn", [["word", "translation", "level"], ["cat", "macka", "animals"]]))
+    app = start_app(g, e)                      # english first: it cannot be loaded
+    assert errors() and "Could not load 'flash_english'" in errors()[0], errors()
+    choose_files(app, "english", "german")
+    assert list(app["books"]) == ["german"]    # german works, english still does not
+    assert "Could not load 'flash_english'" in errors()[-1] and "flash_german" not in errors()[-1], errors()
+    e.tab("words_to_learn").grid[0] = ["foreign", "translation", "level"]   # fixed in the browser
+    app["file_list"].choose(app["file_list"].get())                       # the list closed again, unchanged
+    assert sorted(app["books"]) == ["english", "german"], list(app["books"])
+
+
+def saved_settings(app):
+    with open(app["SETTINGS_FILE"], encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def test_ticked_files_are_remembered():
+    app = start_app(book("flash_german", GERMAN), book("flash_english", ENGLISH))
+    assert not os.path.exists(app["SETTINGS_FILE"])                       # starting writes nothing
+    choose_files(app, "german", "english")
+    assert saved_settings(app) == {"source_files": ["english", "german"], "levels": ["(all)"],
+                                   "scope": "Words to learn", "direction": F2T}, saved_settings(app)
+
+
+def test_start_ticks_the_files_ticked_last_time():
+    def files():
+        return book("flash_german", GERMAN), book("flash_english", ENGLISH), book("flash_french", ["un;one;1"])
+    app = start_app(*files(), settings={"source_files": ["german", "french"]})
+    assert app["file_list"].get() == ["french", "german"] and sorted(app["books"]) == ["french", "german"]
+    app = start_app(*files(), settings={"source_files": ["(all)"]})
+    assert app["file_list"].get() == ["(all)"] and len(app["books"]) == 3
+    for settings in ({"source_files": ["spanish"]}, "not json {", {"source_files": "german"}, ["german"]):
+        app = start_app(*files(), settings=settings)  # gone, damaged or odd: the first file, as if new
+        assert app["file_list"].get() == ["english"], (settings, app["file_list"].get())
+        assert not errors(), errors()
+
+
+def test_ticked_levels_are_remembered():
+    app = start_app(book("flash_german", GROUPS))
+    choose_groups(app, "animals", "10")
+    assert saved_settings(app)["levels"] == ["10", "animals"], saved_settings(app)
+
+
+def test_start_ticks_the_levels_ticked_last_time():
+    app = start_app(book("flash_german", GROUPS), settings={"source_files": ["german"], "levels": ["animals", "10"]})
+    assert chosen_groups(app) == ["10", "animals"], chosen_groups(app)
+    assert card(app)[0] in ("Foreign (10)", "Foreign (animals)"), card(app)
+    for levels, expected in ((["animals", "Unit 9"], ["animals"]),   # a level that is gone drops out
+                             (["Unit 9"], ["(all)"]),                # none left: (all)
+                             ("animals", ["(all)"]),                 # not a list: as if new
+                             ([10, "animals"], ["animals"])):        # not a name: left out
+        app = start_app(book("flash_german", GROUPS), settings={"source_files": ["german"], "levels": levels})
+        assert chosen_groups(app) == expected, (levels, chosen_groups(app))
+        assert not errors(), errors()
+    app = start_app(book("flash_german", GROUPS), settings={"source_files": ["german"]})   # saved before levels were
+    assert chosen_groups(app) == ["(all)"] and not errors(), errors()
+
+
+def test_levels_the_app_changes_itself_are_not_saved():
+    app = start_app(book("flash_german", ["eins;one;1", "zwei;two;2"]))
+    choose_groups(app, "1")
+    app["remove_word"]()                       # level 1 has run out: the app goes on with (all)
+    assert chosen_groups(app) == ["(all)"]
+    assert saved_settings(app)["levels"] == ["1"]
+    set_direction(app, T2F)                    # another choice of yours keeps the levels you ticked
+    assert saved_settings(app)["levels"] == ["1"] and saved_settings(app)["direction"] == T2F
+    # A file that cannot be loaded at the start (say, offline) does not forget the levels either.
+    e = book("flash_english")
+    e.sheets.append(FakeSheet("words_to_learn", [["word", "translation", "level"], ["cat", "macka", "animals"]]))
+    app = start_app(e, settings={"source_files": ["english"], "levels": ["animals"]})
+    assert errors() and chosen_groups(app) == ["(all)"]
+    assert saved_settings(app) == {"source_files": ["english"], "levels": ["animals"]}   # starting writes nothing
+
+
+def test_scope_and_direction_are_remembered():
+    app = start_app(book("flash_german", ["eins;one;1"], all_=["eins;one;1", "zwei;two;2"]))
+    set_scope(app, "All Words")
+    set_direction(app, T2F)
+    assert (saved_settings(app)["scope"], saved_settings(app)["direction"]) == ("All Words", T2F), saved_settings(app)
+    app = start_app(book("flash_german", ["eins;one;1"], all_=["eins;one;1", "zwei;two;2"]),
+                    settings=saved_settings(app))
+    assert (app["selected_scope"].get(), app["selected_direction"].get()) == ("All Words", T2F)
+    assert app["scope_button"].cget("text") == "All Words" and app["direction_button"].cget("text") == T2F
+    assert card(app) in (("Translation (1)", "one"), ("Translation (2)", "two")), card(app)
+    for odd in ({"scope": "Everything", "direction": ["x"]}, {"scope": None}):   # unknown: as if new
+        app = start_app(book("flash_german", ["eins;one;1"]), settings=odd)
+        assert (app["selected_scope"].get(), app["selected_direction"].get()) == ("Words to learn", F2T)
+        assert card(app) == ("Foreign (1)", "eins") and not errors(), (card(app), errors())
+
+
+def test_remembered_levels_are_checked_in_the_remembered_direction():
+    def german():                              # level 1 is learned Translation -> Foreign only
+        return FakeBook("flash_german", [learn_tab(["eins;one;1;;yes", "zwei;two;2;;"])])
+    app = start_app(german(), settings={"source_files": ["german"], "levels": ["1"], "direction": T2F})
+    assert chosen_groups(app) == ["(all)"] and card(app) == ("Translation (2)", "two"), card(app)
+    app = start_app(german(), settings={"source_files": ["german"], "levels": ["1"], "direction": F2T})
+    assert chosen_groups(app) == ["1"] and card(app) == ("Foreign (1)", "eins"), card(app)
+
+
+def test_level_without_words_left_at_start_is_not_ticked():
+    learned = learn_tab(["eins;one;1;yes;", "zwei;two;2;;"])     # level 1 is learned this way
+    app = start_app(FakeBook("flash_german", [learned]), settings={"source_files": ["german"], "levels": ["1"]})
+    assert chosen_groups(app) == ["(all)"] and card(app) == ("Foreign (2)", "zwei"), card(app)
+
+
+def tick_boxes(tick_list):
+    """The tick boxes of an open list, by their text."""
+    box = tick_list.panel.winfo_children()[0]
+    return {w.cget("text"): w for w in box.winfo_children() if w.winfo_class() == "Checkbutton"}
+
+
+def test_tick_list_stays_open_and_applies_on_ok():
+    app = start_app(book("flash_german", GROUPS))
+    levels = app["level_list"]
+    levels.open()
+    boxes = tick_boxes(levels)
+    assert list(boxes) == ["(all)", "1", "2", "10", "animals", "Colors"], list(boxes)
+    assert all(tick.get() for tick in levels.ticks.values())   # (all) chosen: every box ticked
+    boxes["(all)"].invoke()                                    # (all) off: every box off
+    assert not any(tick.get() for tick in levels.ticks.values())
+    boxes["animals"].invoke()
+    boxes["Colors"].invoke()
+    assert levels.panel is not None and chosen_groups(app) == ["(all)"]   # open, nothing used yet
+    levels.close()                                             # OK
+    assert levels.panel is None
+    assert chosen_groups(app) == ["animals", "Colors"] and levels.text.get() == "animals, Colors"
+    assert card(app)[0] in ("Foreign (animals)", "Foreign (Colors)"), card(app)
+    choose_groups(app, "1", "2", "10", "animals")
+    assert levels.text.get() == "4 levels", levels.text.get()  # the names would not fit
+
+
+def test_tick_list_all_box_escape_and_click_outside():
+    app = start_app(book("flash_german", GROUPS))
+    levels = app["level_list"]
+    levels.open()
+    tick_boxes(levels)["10"].invoke()          # one box off: (all) goes off, the others stay ticked
+    assert not levels.ticks["(all)"].get() and levels.ticks["1"].get() and not levels.ticks["10"].get()
+    assert levels.panel.bind("<Escape>")       # Escape closes the list without a change
+    levels.close(apply=False)
+    assert levels.panel is None and chosen_groups(app) == ["(all)"]
+    levels.open()
+    boxes = tick_boxes(levels)
+    boxes["(all)"].invoke()
+    boxes["2"].invoke()
+    levels.click(types.SimpleNamespace(x_root=-5000, y_root=-5000))      # a click outside the list
+    assert levels.panel is None and chosen_groups(app) == ["2"] and levels.text.get() == "2"
+    levels.open()
+    for box in tick_boxes(levels).values():   # everything off is the same as (all)
+        if box.cget("text") != "(all)" and levels.ticks[box.cget("text")].get():
+            box.invoke()
+    levels.close()
+    assert chosen_groups(app) == ["(all)"], chosen_groups(app)
 
 
 def run_all():

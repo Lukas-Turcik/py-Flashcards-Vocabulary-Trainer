@@ -1,5 +1,6 @@
 BACKGROUND_COLOR = "#B1DDC6"
 
+import json
 import os
 import re
 import sys
@@ -15,11 +16,13 @@ import pandas as pd
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 KEY_FILE = os.path.join(BASE_DIR, "service_account.json")  # Google key of the app's service account
+SETTINGS_FILE = os.path.join(BASE_DIR, "settings.json")    # your choices of files, levels, scope and direction
 FILE_PREFIX = "flash_"            # every Google Sheet named flash_<language> is one source file
 LEARN_SHEET = "words_to_learn"    # tab with the words still to learn
 ALL_SHEET = "words_to_learn_all"  # tab with every word ever added (filled automatically)
-SCOPES = {"Words to learn": LEARN_SHEET, "All Words": ALL_SHEET}  # Scope dropdown -> tab
-ALL_GROUPS = "(all)"              # Level/Group choice that mixes every level and group
+SCOPES = {"Words to learn": LEARN_SHEET, "All Words": ALL_SHEET}  # Scope button -> tab
+ALL = "(all)"                     # the tick box for every source file, or every level and group
+FILE_COLUMN = "file"              # which source file a word comes from, when the words of several are mixed
 COLUMNS = ["foreign", "translation", "level"]
 KEY_COLS = ["foreign", "level"]  # a word is identified by its spelling *and* its level/group
 DIRECTIONS = ["Foreign -> Translation", "Translation -> Foreign"]  # which side the card shows first
@@ -104,16 +107,128 @@ def add_toggle(frame, column, label, variable, options, command, width=16):
     button.grid(row=1, column=column, padx=10)
     return button
 
+class TickList:
+    """
+    A dropdown for several choices: it shows what is ticked and opens a list with a
+    tick box per option and '(all)' on top. The list stays open while you tick, and
+    what you ticked counts once you close it with OK or a click outside it; Escape
+    closes it without a change. Nothing ticked counts as '(all)', which also takes
+    in options that turn up later.
+    """
+    ROWS = 15  # a longer list goes on in another column
+
+    def __init__(self, frame, column, label, command, noun, width=16):
+        self.options = []       # what can be ticked, without '(all)'
+        self.chosen = [ALL]     # [ALL] or the ticked options, in list order
+        self.command = command  # called when the list is closed, with True if the choice changed
+        self.noun = noun        # 'files' or 'levels': shown with a count when the names don't fit
+        self.width = width
+        self.panel = None       # the open list
+        self.ticks = {}         # option -> the BooleanVar of its tick box, while the list is open
+        self.text = StringVar()
+        Label(frame, text=label, font=("Ariel",10), bg=BACKGROUND_COLOR).grid(row=0, column=column, sticky="w", padx=10)
+        self.button = Menubutton(frame, textvariable=self.text, indicatoron=True, relief=RAISED, borderwidth=2,
+                                 highlightthickness=2, anchor="c", font=("Ariel",12,"bold"), width=width,
+                                 cursor="hand2")
+        self.button.grid(row=1, column=column, padx=10)
+        self.button.bind("<Button-1>", self.open)
+        self.show_choice()
+
+    def get(self):
+        """[ALL], or the ticked options in list order."""
+        return list(self.chosen)
+
+    def set(self, chosen):
+        """Tick these options. '(all)' among them, or none of them on offer, means '(all)'."""
+        ticked = [option for option in self.options if option in chosen]
+        self.chosen = [ALL] if ALL in chosen or not ticked else ticked
+        self.show_choice()
+
+    def set_options(self, options):
+        """Offer these options; a ticked one that is no longer on offer drops out."""
+        self.options = list(options)
+        self.set(self.chosen)
+
+    def choose(self, chosen):
+        """Tick these options and use them, as closing the list does."""
+        before = self.get()
+        self.set(chosen)
+        self.command(self.get() != before)
+
+    def show_choice(self):
+        """Show the ticked options on the dropdown, or how many there are if their names don't fit."""
+        text = ", ".join(self.chosen)
+        self.text.set(text if len(text) <= self.width else f"{len(self.chosen)} {self.noun}")
+
+    def open(self, _event=None):
+        """Open the list below the dropdown, with the current choice ticked."""
+        if self.panel is not None:
+            return "break"
+        self.panel = panel = Toplevel(window)
+        panel.overrideredirect(True)  # a plain list, without a title bar
+        box = Frame(panel, bg="white", highlightthickness=1, highlightbackground="grey")
+        box.pack(fill="both", expand=True)
+        entries = [ALL] + self.options
+        self.ticks = {}
+        for index, option in enumerate(entries):
+            self.ticks[option] = BooleanVar(value=self.chosen == [ALL] or option in self.chosen)
+            Checkbutton(box, text=option, variable=self.ticks[option], command=lambda tick=option: self.tick(tick),
+                        font=("Ariel",12), bg="white", activebackground="white", anchor="w", cursor="hand2"
+                        ).grid(row=index % self.ROWS, column=index // self.ROWS, sticky="w", padx=(8, 12))
+        Button(box, text="OK", command=self.close, font=("Ariel",10,"bold"), width=6, cursor="hand2"
+               ).grid(row=self.ROWS, column=0, columnspan=(len(entries) - 1) // self.ROWS + 1,
+                      sticky="e", padx=8, pady=(4, 8))
+        panel.update_idletasks()
+        width = max(panel.winfo_reqwidth(), self.button.winfo_width())
+        below = self.button.winfo_rooty() + self.button.winfo_height()
+        panel.geometry(f"{width}x{panel.winfo_reqheight()}+{self.button.winfo_rootx()}+{below}")
+        panel.bind("<ButtonPress-1>", self.click)
+        panel.bind("<Escape>", lambda event: self.close(apply=False))
+        try:
+            panel.grab_set()  # every click now comes to the list, so one outside it can close it
+        except TclError:
+            pass              # not on screen yet: then only OK or Escape close it
+        panel.focus_force()
+        return "break"
+
+    def tick(self, option):
+        """'(all)' ticks or unticks every box; unticking any other box unticks '(all)'."""
+        if option == ALL:
+            for tick in self.ticks.values():
+                tick.set(self.ticks[ALL].get())
+        elif not self.ticks[option].get():
+            self.ticks[ALL].set(False)
+
+    def click(self, event):
+        """A click while the list is open: one outside the list closes it and uses the ticks."""
+        target = self.panel.winfo_containing(event.x_root, event.y_root)
+        if target is None or str(target.winfo_toplevel()) != str(self.panel):
+            self.close()
+
+    def close(self, apply=True):
+        """Close the list. With apply, what is ticked becomes the choice."""
+        if self.panel is None:
+            return
+        everything = self.ticks[ALL].get()
+        ticked = [option for option in self.options if self.ticks[option].get()]
+        self.panel.grab_release()
+        self.panel.destroy()
+        self.panel, self.ticks = None, {}
+        if apply:
+            self.choose([ALL] if everything else ticked)
+
 foreign = ""
 translation = ""
 chosen_level = ""
+chosen_file = ""      # the source file of the word on the card
 card_side = None      # "front", "back", or None while no word is on the card
 countdown_job = None  # the pending one-second step of the countdown
 
 def card_sides():
     """(title, text) of the side shown first and of the side shown second."""
-    foreign_side = (f"Foreign ({chosen_level})", foreign)
-    translation_side = (f"Translation ({chosen_level})", translation)
+    where = f"{chosen_file}, {chosen_level}" if len(books) > 1 else chosen_level  # name the file in a mix
+    foreign_side = (f"Foreign ({where})", foreign)
+    translation_side = (f"Translation ({where})", translation)
     if direction() == DIRECTIONS[0]:
         return foreign_side, translation_side
     return translation_side, foreign_side
@@ -202,11 +317,12 @@ def change_direction(_direction):
     has its own words still to learn, so the Level/Group list is reloaded, and a
     word already learned in the new direction makes way for another one.
     """
+    remember_choice("direction", direction())
     if SCOPES[scope()] == LEARN_SHEET:
-        if card_side is None or (foreign, chosen_level) not in keys_of(current_words()):
+        if card_side is None or not this_word(current_words()).any():
             start_cards()
             return
-        set_group_options(groups_of(current_words()))
+        level_list.set_options(groups_of(current_words()))
     if card_side is not None:
         show_front()  # the same word again, now from the other side
 
@@ -222,46 +338,45 @@ def show_empty_state():
     stop_countdown()
     card_side = None
     if SCOPES[scope()] == ALL_SHEET:
-        title_text, word_text = "No words in this file yet", "Add some!"
+        title_text = "No words in these files yet" if len(books) > 1 else "No words in this file yet"
+        word_text = "Add some!"
     else:
         title_text, word_text = "No words left to learn", "Well done!"
         if not words_left(other_direction()).empty:
             word_text += " (More to learn in the other Direction)"
     canvas.itemconfig(canvas_image, image=front_img)
     set_card_text(title_text, word_text, "black")
-    right_button.config(state="disabled")
-    wrong_button.config(state="disabled")
+    set_answer_buttons("disabled")
 
 def get_word():
-    global foreign
-    global translation
-    global nested_dict
-    global chosen_level
+    """
+    Show a new card: one of the ticked levels/groups at random, then a word in it, so
+    every level comes up equally often. A level with the same name in several source
+    files takes its words from all of them.
+    """
+    global foreign, translation, chosen_level, chosen_file
     rebuild_nested_dict()
     available_levels = sorted(nested_dict.keys(), key=group_order)
     if not available_levels:
-        selected_level.set(ALL_GROUPS)
-        set_group_options([])
+        level_list.set_options([])
         show_empty_state()
         return
 
-    if level() == ALL_GROUPS:
-        chosen_level = random.choice(available_levels)
-    elif level() in available_levels:
-        chosen_level = level()
-    else:
-        # The last word of the chosen level/group has just been learned.
-        messagebox.showinfo("Flashcards", f"No words left to learn in '{level()}' ({direction()}).\n"
-                                      "The app continues with all levels/groups.")
-        selected_level.set(ALL_GROUPS)
-        chosen_level = random.choice(available_levels)
-    set_group_options(available_levels)
+    ticked = level_list.get()
+    candidates = available_levels if ticked == [ALL] else [group for group in ticked if group in available_levels]
+    if not candidates:
+        # The last word of the ticked levels/groups has just been learned.
+        names = ", ".join(f"'{group}'" for group in ticked)
+        messagebox.showinfo("Flashcards", f"No words left to learn in {names} ({direction()}).\n"
+                                          "The app continues with all levels/groups.")
+        level_list.set([ALL])
+        candidates = available_levels
+    level_list.set_options(available_levels)  # a ticked level without words left drops out
 
+    chosen_level = random.choice(candidates)
     new_word = random.choice(nested_dict[chosen_level])
-    foreign = new_word["foreign"]
-    translation = new_word["translation"]
+    foreign, translation, chosen_file = new_word["foreign"], new_word["translation"], new_word[FILE_COLUMN]
     show_front()
-
 
 # ---------------------------- Levels and groups ------------------------------- #
 def normalise_level(text):
@@ -285,17 +400,11 @@ def groups_of(words):
     """The levels/groups that occur in a words table, in dropdown order."""
     return sorted(words["level"].unique(), key=group_order)
 
-def set_group_options(groups):
-    """Fill the Level/Group dropdown with '(all)' and the given levels/groups."""
-    menu = level_dropdown["menu"]
-    menu.delete(0, "end")
-    for option in [ALL_GROUPS] + list(groups):
-        menu.add_command(label=option, command=lambda value=option: choose_group(value))
-
-def choose_group(group):
-    selected_level.set(group)
-    get_word()
-
+def change_groups(changed):
+    """The Level/Group list was closed: a new choice is remembered and shows a new card right away."""
+    if changed:
+        remember_choice("levels", level_list.get())
+        get_word()
 
 # ---------------------------- Google Sheets ------------------------------- #
 def find_languages(client):
@@ -387,66 +496,136 @@ def words_left(way):
     """The words in words_to_learn not yet learned in the direction way."""
     return df_learn[df_learn[way] != LEARNED]
 
-def sync_to_all():
+def copy_new_words(book, learn, archive):
     """
-    Add any missing rows (by KEY_COLS) from the 'words_to_learn' tab (df_learn)
-    to the 'words_to_learn_all' tab (df_all). Updates both the sheet and memory.
-    Returns the number of rows added to df_all.
+    Copy the words of a words_to_learn table that its words_to_learn_all table lacks
+    (by KEY_COLS) into it, in the sheet too. Returns the new archive table and how
+    many words were copied.
     """
-    global df_all, df_learn
+    known = keys_of(archive)
+    new_rows = pd.Series([key not in known for key in map(tuple, learn[KEY_COLS].to_numpy())],
+                         dtype=bool, index=learn.index)
+    missing = learn.loc[new_rows, COLUMNS].copy()
+    if missing.empty:
+        return archive, 0
+    archive = missing.reset_index(drop=True) if archive.empty else pd.concat([archive, missing], ignore_index=True)
+    archive = archive.drop_duplicates(subset=KEY_COLS).reset_index(drop=True)
+    write_words(book, ALL_SHEET, archive, open_sheet(book, ALL_SHEET))
+    print(f"Copied {len(missing)} new word(s) from {LEARN_SHEET} to {ALL_SHEET} in '{book.title}'.")
+    return archive, len(missing)
 
-    # Identify rows in df_learn that are not yet in df_all
-    known = keys_of(df_all)
-    new_rows = pd.Series([key not in known for key in map(tuple, df_learn[KEY_COLS].to_numpy())],
-                         dtype=bool, index=df_learn.index)
-    missing = df_learn.loc[new_rows, COLUMNS].copy()
+def load_files(names):
+    """
+    Load these source files fresh: open each Google Sheet, fill in missing tabs and
+    copy its new words into 'words_to_learn_all'. A file that cannot be loaded is
+    left out, and one message lists every such file.
+    """
+    problems = []
+    for name in names:
+        try:
+            book = client.open_by_key(languages[name])
+            tabs = {sheet.title: sheet for sheet in book.worksheets()}
+            archive = read_words(tabs.get(ALL_SHEET))
+            learn = read_words(tabs.get(LEARN_SHEET), learned=True)
 
-    if not missing.empty:
-        # Update df_all in memory
-        if df_all.empty:
-            df_all = missing.reset_index(drop=True)
-        else:
-            df_all = pd.concat([df_all, missing], ignore_index=True)
-        # Deduplicate on the same key
-        df_all = df_all.drop_duplicates(subset=KEY_COLS).reset_index(drop=True)
-        # Save the result back to the sheet
-        write_words(book, ALL_SHEET, df_all, open_sheet(book, ALL_SHEET))
-        print(f"Copied {len(missing)} new word(s) from {LEARN_SHEET} to {ALL_SHEET}.")
+            # Neither tab has to exist yet: in a new file you only fill in
+            # 'words_to_learn', and 'words_to_learn_all' is filled from it below.
+            if LEARN_SHEET not in tabs:
+                learn = with_learned_columns(archive)
+                write_words(book, LEARN_SHEET, learn, None)
+            if ALL_SHEET not in tabs:
+                write_words(book, ALL_SHEET, archive, None)
+            archive, _copied = copy_new_words(book, learn, archive)
+        except Exception as error:
+            for tables in (books, learn_lists, all_lists):
+                tables.pop(name, None)
+            problems.append(f"Could not load '{FILE_PREFIX}{name}':\n{error}")
+            continue
+        books[name], learn_lists[name], all_lists[name] = book, learn, archive
+    combine_files()
+    if problems:
+        messagebox.showerror("Flashcards", "\n\n".join(problems))
 
-    return len(missing)
+def change_files(changed):
+    """
+    The Source File list was closed: drop the files no longer ticked, load the ticked
+    ones that are not loaded (just ticked, or not loadable last time) and show a card
+    from the new mix. A new choice is remembered for the next start.
+    """
+    if changed:
+        remember_choice("source_files", file_list.get())
+    wanted = chosen_files()
+    dropped = [name for name in books if name not in wanted]
+    for name in dropped:
+        for tables in (books, learn_lists, all_lists):
+            del tables[name]
+    missing = [name for name in wanted if name not in books]
+    load_files(missing)
+    if dropped or missing:
+        start_cards()
 
-def load_language(language):
-    """Open a source file (Google Sheet), fill in missing tabs and show its first card."""
-    global book, df_all, df_learn
+def chosen_files():
+    """The source files ticked in the Source File list; '(all)' stands for every one."""
+    return list(languages) if file_list.get() == [ALL] else file_list.get()
+
+def read_settings():
+    """What SETTINGS_FILE remembers from the last use; empty if the app was not used before or the file is damaged."""
     try:
-        book = client.open_by_key(languages[language])
-        tabs = {sheet.title: sheet for sheet in book.worksheets()}
-        df_all = read_words(tabs.get(ALL_SHEET))
-        df_learn = read_words(tabs.get(LEARN_SHEET), learned=True)
+        with open(SETTINGS_FILE, encoding="utf-8") as file:
+            remembered = json.load(file)
+    except (OSError, ValueError):
+        return {}  # start as if new
+    return remembered if isinstance(remembered, dict) else {}
 
-        # Neither tab has to exist yet: in a new file you only fill in
-        # 'words_to_learn', and 'words_to_learn_all' is filled from it below.
-        if LEARN_SHEET not in tabs:
-            df_learn = with_learned_columns(df_all)
-            write_words(book, LEARN_SHEET, df_learn, None)
-        if ALL_SHEET not in tabs:
-            write_words(book, ALL_SHEET, df_all, None)
-        sync_to_all()
-    except Exception as error:
-        df_all, df_learn = empty_words(), empty_words(LEARN_COLUMNS)
-        messagebox.showerror("Flashcards", f"Could not load '{FILE_PREFIX}{language}':\n{error}")
+def remembered_names(key):
+    """The names ticked in a list ('source_files' or 'levels') when you last chose in it; empty if none."""
+    names = settings.get(key)
+    return [name for name in names if isinstance(name, str)] if isinstance(names, list) else []
 
-    start_cards()
+def remembered_option(key, options):
+    """The Scope or Direction you last chose; the first option if none is remembered."""
+    options = list(options)
+    return settings[key] if settings.get(key) in options else options[0]
+
+def remembered_files():
+    """The source files ticked when the app was last used, as far as they still exist."""
+    names = remembered_names("source_files")
+    return [ALL] if ALL in names else [name for name in names if name in languages]
+
+def remember_choice(key, value):
+    """
+    Remember one of your choices ('source_files', 'levels', 'scope' or 'direction')
+    in SETTINGS_FILE, so the next start begins with it. Only your own choices are
+    written: when the app changes the Level/Group list itself (a level has run out,
+    a file could not be loaded) the remembered levels stay as they are.
+    """
+    settings[key] = value
+    try:
+        with open(SETTINGS_FILE, "w", encoding="utf-8") as file:
+            json.dump(settings, file, ensure_ascii=False, indent=2)
+    except OSError:
+        pass  # not being able to remember a choice must not stop the app
+
+def combine_files():
+    """df_learn and df_all: the words of every loaded source file together, each with its file."""
+    global df_learn, df_all
+    df_learn = combined(learn_lists, LEARN_COLUMNS)
+    df_all = combined(all_lists, COLUMNS)
+
+def combined(tables, columns):
+    """One table of several files' words, in file order, with a FILE_COLUMN naming each word's file."""
+    parts = [tables[name].assign(**{FILE_COLUMN: name}) for name in languages
+             if name in tables and not tables[name].empty]
+    return pd.concat(parts, ignore_index=True) if parts else empty_words(columns + [FILE_COLUMN])
 
 def change_scope(_scope):
+    remember_choice("scope", scope())
     start_cards()
 
 def start_cards():
-    """After the source file or scope changed: reload the Level/Group list and show a card."""
-    if level() not in groups_of(current_words()):
-        selected_level.set(ALL_GROUPS)
-    right_button.config(state="normal")
-    wrong_button.config(state="normal")
+    """After the source files or the scope changed: reload the Level/Group list and show a card."""
+    level_list.set_options(groups_of(current_words()))  # ticked levels that are gone drop out
+    set_answer_buttons("normal")
     get_word()
 
 def current_words():
@@ -457,28 +636,33 @@ def current_words():
     return df_all if SCOPES[scope()] == ALL_SHEET else words_left(direction())
 
 def this_word(words=None):
-    """Which rows of a words_to_learn table hold the word on the card (this word at this
-    level only: the same word may be listed at another level with another meaning).
-    Without a table it looks in df_learn, the list the cards come from."""
+    """Which rows of a words table hold the word on the card: this word at this level
+    only (the same word may be listed at another level with another meaning), and in a
+    table of several files only in its own file. Without a table it looks in df_learn,
+    the list the cards come from."""
     if words is None:
         words = df_learn
-    return (words["foreign"] == foreign) & (words["level"] == chosen_level)
+    rows = (words["foreign"] == foreign) & (words["level"] == chosen_level)
+    if FILE_COLUMN in words.columns:
+        rows &= words[FILE_COLUMN] == chosen_file
+    return rows
 
 def save_learn(change, problem):
     """
-    Save a change to the 'words_to_learn' tab, starting from what the tab holds now,
-    so words and marks you edited there by hand are kept. change() gets the table as
+    Save a change to the 'words_to_learn' tab of the file the word on the card comes
+    from, starting from what the tab holds now, so words and marks you edited there by
+    hand are kept. change() gets the table as
     read back and returns the table to save, or None when there is nothing to save.
-    df_learn becomes what the sheet holds afterwards. A save is one look-up, one read
+    The file's list in the app becomes what the sheet holds afterwards. A save is one look-up, one read
     and one write, which takes a little longer than writing alone.
     Shows 'problem' and changes nothing if the tab could not be read or written;
     returns False only then.
     OK and X are off while the app waits for the sheet, so a click that comes in
     meanwhile, such as the second half of a double-click, does not answer the next card.
     """
-    global df_learn
     set_answer_buttons("disabled")
     try:
+        book = books[chosen_file]
         sheet = open_sheet(book, LEARN_SHEET)  # deleted by hand: counts as an empty tab
         fresh = read_words(sheet, learned=True)
         updated = change(fresh)
@@ -491,7 +675,8 @@ def save_learn(change, problem):
         # Tk handles the clicks that came in meanwhile before it runs idle tasks,
         # so those clicks still find the buttons off.
         window.after_idle(release_answer_buttons)
-    df_learn = fresh if updated is None else updated
+    learn_lists[chosen_file] = fresh if updated is None else updated
+    combine_files()
     return True
 
 def set_answer_buttons(state):
@@ -579,10 +764,10 @@ wrong_button = Button(image=wrong_image, highlightthickness=0,command=wrong_answ
 wrong_button.grid(row=3, column=0)
 
 nested_dict = {}
-df_all, df_learn = empty_words(), empty_words(LEARN_COLUMNS)
-
-def level():
-    return selected_level.get()
+books = {}        # source file -> its Google Sheet, for every ticked file that is loaded
+learn_lists = {}  # source file -> its words_to_learn table
+all_lists = {}    # source file -> its words_to_learn_all table
+df_all, df_learn = empty_words(COLUMNS + [FILE_COLUMN]), empty_words(LEARN_COLUMNS + [FILE_COLUMN])
 
 def scope():
     return selected_scope.get()
@@ -636,18 +821,25 @@ if not languages:
     give_up(f"No Google Sheet named '{FILE_PREFIX}<name>' is shared with the app yet.\n\n"
             "See 'Google Sheets setup' in the README.")
 
-selected_language = StringVar(value=next(iter(languages)))
-selected_scope = StringVar(value=next(iter(SCOPES)))
-selected_level = StringVar(value=ALL_GROUPS)
-selected_direction = StringVar(value=DIRECTIONS[0])
+settings = read_settings()
+selected_scope = StringVar(value=remembered_option("scope", SCOPES))
+selected_direction = StringVar(value=remembered_option("direction", DIRECTIONS))
 selected_timer = StringVar(value=TIMER_STOPPED)
-language_dropdown = add_control(controls, 0, "Source File:", selected_language, languages, load_language)
+file_list = TickList(controls, 0, "Source File:", change_files, "files")
+file_list.set_options(languages)
+file_list.set(remembered_files() or [next(iter(languages))])  # as ticked last time, else the first file
 scope_button = add_toggle(controls, 1, "Scope:", selected_scope, SCOPES, change_scope)
-level_dropdown = add_control(controls, 2, "Level/Group:", selected_level, [ALL_GROUPS], choose_group)
+level_list = TickList(controls, 2, "Level/Group:", change_groups, "levels")
 direction_button = add_toggle(card_controls, 0, "Direction:", selected_direction, DIRECTIONS, change_direction, width=22)
 timer_dropdown = add_control(card_controls, 1, "Time in Seconds:", selected_timer, TIMER_OPTIONS, change_timer, width=24)
 
-load_language(selected_language.get())
+load_files(chosen_files())
+level_list.set_options(groups_of(current_words()))
+level_list.set(remembered_names("levels"))  # as ticked last time, as far as they still have words; else (all)
+# What the app remembers from now on: what it started with, changed by each choice you make.
+settings = {"source_files": file_list.get(), "levels": remembered_names("levels") or [ALL],
+            "scope": scope(), "direction": direction()}
+start_cards()
 center_window()
 
 window.mainloop()

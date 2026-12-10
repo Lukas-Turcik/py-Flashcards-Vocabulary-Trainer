@@ -15,11 +15,15 @@ If you knew the translation, you can click on the right green OK button and the 
 
 On the top of the GUI, there are two rows of dropdowns and buttons. The first row chooses which words you get:
 
-- **Source File:** the Google Sheet to learn from, one per language (see below). `flash_german` appears as `german`.
+- **Source File:** the Google Sheets to learn from, one per language (see below). `flash_german` appears as `german`. Tick one file or several: the cards then mix the words of all ticked files, and each card names its file next to the level, such as *Foreign (german, 1)*. *(all)* ticks every file, from the next start on also the ones you create later. A file that cannot be loaded is named in a message and left out, and it is tried again the next time you close the list.
 - **Scope:** a button: click it to switch between *Words to learn* and *All Words*. *Words to learn* shows the words you still have to learn in the chosen direction, and the green OK button marks a word as learned in that direction. *All Words* shows every word you have ever added, for a review: the green OK button means you still know the word, the red X means you forgot it and puts it back into `words_to_learn` for the chosen direction. Nothing is ever removed from *All Words*.
-- **Level/Group:** the levels or groups that occur in the chosen source file and scope, numbers first, then names. In *Words to learn* only the ones with words still to learn in the chosen direction are listed. *(all)* mixes all of them. The list is reloaded whenever you change the source file, the scope or the direction, and choosing an entry shows a new card right away.
+- **Level/Group:** the levels or groups that occur in the ticked source files and scope, numbers first, then names. A level with the same name in several files is one entry, and its cards come from all of them. In *Words to learn* only the ones with words still to learn in the chosen direction are listed. Tick one or several; *(all)* mixes all of them. Each card picks one of the ticked levels at random and then a word in it, so every ticked level comes up equally often. The list is reloaded whenever you change the source files, the scope or the direction, and a new choice shows a new card right away.
 
-When you have learned the last word of the chosen level/group in the chosen direction, the app tells you and continues with *(all)*.
+Source File and Level/Group are lists with tick boxes: click one to open it, tick what you want, then click *OK* or anywhere outside the list to use it. *Escape* closes the list without a change. Ticking *(all)* ticks every box, unticking any box unticks *(all)*, and closing the list with nothing ticked counts as *(all)*. When all ticked names do not fit on the button, it shows how many are ticked, such as *3 levels*.
+
+The app remembers what you ticked in both lists, and the Scope and Direction you chose, in `settings.json` next to `main.py`, and starts with them the next time. A remembered level that has no words left to learn in that scope and direction is left out, and if none is left, *(all)* is ticked. Only your own choices are remembered: when the app moves on to *(all)* because your levels have run out, the levels you ticked stay remembered. If the project folder is synced between computers, for example on Google Drive, they share this choice.
+
+When you have learned the last word of a ticked level/group in the chosen direction, it drops out of the list and the app goes on with the other ticked ones. Once all of them have run out, the app tells you and continues with *(all)*.
 
 The second row controls how each card is shown:
 
@@ -27,7 +31,7 @@ The second row controls how each card is shown:
 - **Time in Seconds:** *Stopped (click to flip Cards)* (the setting when the app starts) means the card only turns when you click on it. Choose a number from 1 to 15 and a countdown appears at the top of the card; at zero the card turns over by itself. Every new card starts the countdown again. Choose *Stopped (click to flip Cards)* to stop it.
 
 ## Where do I get my words to learn from?
-Your words live in Google Sheets, one file per language, so you can use the app on several computers and add words from any browser. Every Google Sheet whose name starts with `flash_` is one language, and the rest of its name is shown in the Source File dropdown: `flash_german` appears as `german`, `flash_english` as `english`.
+Your words live in Google Sheets, one file per language, so you can use the app on several computers and add words from any browser. Every Google Sheet whose name starts with `flash_` is one language, and the rest of its name is shown in the Source File list: `flash_german` appears as `german`, `flash_english` as `english`.
 
 Each file has two tabs (sheets):
 
@@ -44,9 +48,9 @@ Each file has two tabs (sheets):
 
 - **`words_to_learn_all`**: created and filled by the app. It contains all the words you have been trying to learn since the start. The words that you have learned both ways are deleted from `words_to_learn`, but they stay here. The _all tab comes in handy in case you would like to review again the words you (or your kid in my case) believe you know already 😉 Switch the Scope button to *All Words* to go through them: every word you click the red X on goes back into `words_to_learn` for the chosen direction.
 
-When adding new words, you add them only into the `words_to_learn` tab. New words are copied into `words_to_learn_all` when you start the app or choose the language in the dropdown, so that they are saved for repeated review.
+When adding new words, you add them only into the `words_to_learn` tab. New words are copied into `words_to_learn_all` when you start the app or tick the file in the Source File list, so that they are saved for repeated review.
 
-Changes you make in the `words_to_learn` tab while the app is running are not lost. Before every save the app reads that tab again, puts your click into what it finds there and saves the result. So words you add, translations you correct and `yes` marks you type or delete are picked up at the next save, and a word you have just added appears in the cards and in the Level/Group dropdown as soon as you click the green OK or the red X. Reading the tab first is why a save takes a moment longer than it used to. The `words_to_learn_all` tab is left alone while you learn: new words are copied into it only when you start the app or choose the language in the dropdown.
+Changes you make in the `words_to_learn` tab while the app is running are not lost. Before every save the app reads that tab again (in the file of the word on the card), puts your click into what it finds there and saves the result. So words you add, translations you correct and `yes` marks you type or delete are picked up at the next save, and a word you have just added appears in the cards and in the Level/Group dropdown as soon as you click the green OK or the red X. Reading the tab first is why a save takes a moment longer than it used to. The `words_to_learn_all` tab is left alone while you learn: new words are copied into it only when you start the app or tick the file in the Source File list.
 
 Two computers at the same time are no longer much of a problem: every save starts from what the sheet holds at that moment, so each one keeps what the other has saved before it. Only two saves at the very same moment can still clash.
 
