@@ -3,7 +3,7 @@
 
 # Features
 ## Explain me the GUI
-After running `main.py` with Python, the first Flashcard is displayed with a randomly chosen foreign word:
+After running `main.py` with Python, the window opens right away and shows *Loading your words...* while the app connects to Google and reads your source files, which takes a few seconds. The files ticked in the Source File list are read at the same time, so several take hardly longer than one. Then the first Flashcard is displayed with a randomly chosen foreign word:
 
 <img src="Screenshots/flashcard.png" alt="Front of a flashcard: the foreign word, an example sentence in brackets below it and the countdown at the top" width="450"><br>
 
@@ -81,4 +81,4 @@ The `tests` folder contains automated tests for the app. They use a fake Google 
 
     python tests/test_flashcards.py
 
-The last line tells you how many tests passed. A full run takes about a minute, because some tests wait for the countdown. If you have pytest installed, `python -m pytest tests` works too.
+The last line tells you how many tests passed. A full run takes about two minutes, because some tests wait for the countdown. If you have pytest installed, `python -m pytest tests` works too.

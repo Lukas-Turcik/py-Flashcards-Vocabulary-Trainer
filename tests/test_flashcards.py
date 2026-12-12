@@ -124,6 +124,25 @@ class FakeBook:
                 return sheet
         raise WorksheetNotFound(title)
 
+    def fetch_sheet_metadata(self, params=None):
+        """
+        Every tab with its cells, as the API gives it with includeGridData: an empty
+        cell is {}, and every row of the grid is there, also the empty ones.
+        """
+        assert params and params.get("includeGridData") == "true", params
+        sheets = []
+        for sheet in self.sheets:
+            if sheet.fail_read:
+                raise ConnectionError("no internet (simulated)")
+            sheet.reads += 1
+            rows = [{"values": [{"formattedValue": c} if c != "" else {} for c in r]} for r in sheet.grid]
+            sheets.append({"properties": {"title": sheet.title}, "data": [{"rowData": rows} if rows else {}]})
+        return {"sheets": sheets}
+
+    def opened(self):
+        """The app opens this file (by its key)."""
+        return self
+
     def add_worksheet(self, title, rows, cols, index=None):
         assert all(s.title != title for s in self.sheets), f"tab {title} exists already"
         sheet = FakeSheet(title, row_count=rows, col_count=cols)
@@ -131,16 +150,31 @@ class FakeBook:
         return sheet
 
 
+class FakeHTTPClient:
+    def __init__(self, books):
+        self.books = books
+
+    def fetch_sheet_metadata(self, id, params=None):
+        return self.books[id].fetch_sheet_metadata(params)
+
 
 class FakeClient:
     def __init__(self, books):
         self.books = {f"id{i:08d}": book for i, book in enumerate(books)}
+        for key, book in self.books.items():
+            book.id, book.client = key, None
+        self.http_client = FakeHTTPClient(self.books)
 
     def list_spreadsheet_files(self, title=None, folder_id=None):
         return [{"id": key, "name": book.title} for key, book in self.books.items()]
 
     def open_by_key(self, key):
-        return self.books[key]
+        return self.books[key].opened()
+
+
+def Worksheet(spreadsheet, properties, spreadsheet_id=None, client=None):
+    """A tab, made from what fetch_sheet_metadata() says of it, as Spreadsheet.worksheets() does."""
+    return spreadsheet.tab(properties["title"])
 
 
 state = {"client": None, "auth_error": None}
@@ -155,6 +189,7 @@ def service_account(filename=None, scopes=None, http_client=None):
 
 fake = types.ModuleType("gspread")
 fake.WorksheetNotFound = WorksheetNotFound
+fake.Worksheet = Worksheet
 fake.service_account = service_account
 sys.modules["gspread"] = fake
 
@@ -366,6 +401,84 @@ def test_no_flash_files_shared():
     assert msgs and "No Google Sheet named 'flash_<name>'" in msgs[0], msgs
 
 
+def slow_reads(*books, seconds=0.1):
+    """Make every read of these files take a while, as over the internet."""
+    for b in books:
+        def slow_read(params=None, read=b.fetch_sheet_metadata):
+            time.sleep(seconds)
+            return read(params)
+        b.fetch_sheet_metadata = slow_read
+
+
+@contextlib.contextmanager
+def watching_the_window(also=None):
+    """
+    Note how the window looks each time the app lets it draw itself while starting:
+    (shown, busy, texts on the card). also(window) runs then too.
+    """
+    seen, update = [], tkinter.Misc.update
+
+    def watched_update(self):
+        canvas = next(w for w in self.winfo_children() if isinstance(w, tkinter.Canvas))
+        texts = [canvas.itemcget(item, "text") for item in canvas.find_all() if canvas.type(item) == "text"]
+        seen.append((self.winfo_ismapped(), int(self.tk.call("tk", "busy", "status", self)), texts))
+        if also:
+            also(self)
+        update(self)
+    tkinter.Misc.update = watched_update
+    try:
+        yield seen
+    finally:
+        tkinter.Misc.update = update
+
+
+def test_window_shows_and_is_busy_while_the_words_load():
+    g = book("flash_german", ["eins;one;1"])
+    slow_reads(g)
+    with watching_the_window() as seen:
+        app = start_app(g)
+    loading = [(shown, busy) for shown, busy, texts in seen if "Loading your words..." in texts]
+    assert (1, 0) in loading, seen             # shown at once, before the imports
+    assert (1, 1) in loading, seen             # busy while the files load: no clicks taken
+    assert int(app["window"].tk.call("tk", "busy", "status", app["window"])) == 0   # clicks taken again
+    assert card(app) == ("Foreign (1)", "eins"), card(app)
+    assert not errors(), errors()
+
+
+def test_files_are_opened_and_read_at_the_same_time():
+    g, e = book("flash_german", ["eins;one;1"], all_=["eins;one;1"]), book("flash_english", ["cat;macka;1"])
+    together = threading.Barrier(4, timeout=5)  # 2 files: each opened and read
+    for b in (g, e):
+        def waiting_read(params=None, read=b.fetch_sheet_metadata):
+            together.wait()                    # stuck here if not all four calls are under way at once
+            return read(params)
+
+        def waiting_open(open_book=b.opened):
+            together.wait()
+            return open_book()
+        b.fetch_sheet_metadata, b.opened = waiting_read, waiting_open
+    app = start_app(g, e, settings={"source_files": ["(all)"]})
+    assert not errors(), errors()
+    assert sorted(app["books"]) == ["english", "german"], list(app["books"])
+    assert sorted(app["df_learn"]["foreign"]) == ["cat", "eins"]
+
+
+def test_closing_the_window_while_the_words_load_ends_the_app():
+    g = book("flash_german", ["eins;one;1"])
+    slow_reads(g)
+
+    def close_when_busy(window):
+        if int(window.tk.call("tk", "busy", "status", window)):
+            window.tk.call(window.wm_protocol("WM_DELETE_WINDOW"))   # the window's close button
+    with watching_the_window(also=close_when_busy):
+        try:
+            start_app(g)
+            raise AssertionError("the app should have ended")
+        except SystemExit:
+            pass
+    assert not errors(), errors()
+
+
 # ---------------------------------------------------------- missing tabs ---
 
 def test_only_learn_tab_fills_all_tab():
@@ -439,6 +552,21 @@ def test_header_case_blank_rows_and_bad_levels():
                         ["vier", "four", "Unit 3", ""]]  # text level: kept
     app = start_app(g)
     assert sorted(map(tuple, app["df_learn"][HEADER].values.tolist())) == [("drei", "three", "2"), ("eins", "one", "1"), ("vier", "four", "Unit 3")]
+
+
+def test_tab_read_in_one_call_reads_like_get_all_values():
+    app = start_app(book("flash_german", ["eins;one;1"]))
+    rows_of = app["rows_of"]
+    text = lambda t: {"formattedValue": t}
+    tab = {"data": [{"rowData": [{"values": [text("foreign"), text("translation"), text("level"), {}]},
+                                 {"values": [text("eins"), {}, text("1")]},   # an empty cell inside a row
+                                 {},                                          # a blank row in between
+                                 {"values": [text("zwei"), text("two")]},
+                                 {"values": [{}, {}, {}]},                    # formatted only, at the end
+                                 {}]}]}
+    assert rows_of(tab) == [["foreign", "translation", "level"], ["eins", "", "1"], ["", "", ""],
+                            ["zwei", "two", ""]], rows_of(tab)
+    assert rows_of({"properties": {"title": "x"}}) == [] and rows_of({"data": [{}]}) == []
 
 
 def test_missing_column_is_reported_not_crashing():

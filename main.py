@@ -8,14 +8,15 @@ import sys
 import threading
 import time
 import traceback
+from concurrent import futures
 from tkinter import *
 from tkinter import font as tkfont
 from tkinter import messagebox
 
 import random
 
-import gspread
-import pandas as pd
+# gspread and pandas are imported further down, once the window shows (see Start):
+# together they take about two seconds to import.
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 KEY_FILE = os.path.join(BASE_DIR, "service_account.json")  # Google key of the app's service account
@@ -24,6 +25,8 @@ FILE_PREFIX = "flash_"            # every Google Sheet named flash_<language> is
 LEARN_SHEET = "words_to_learn"    # tab with the words still to learn
 ALL_SHEET = "words_to_learn_all"  # tab with every word ever added (filled automatically)
 SCOPES = {"Words to learn": LEARN_SHEET, "All Words": ALL_SHEET}  # Scope button -> tab
+# What read_file() fetches of a file in one call: every tab with its size and the text of its cells
+GRID = {"includeGridData": "true", "fields": "sheets(properties,data(rowData(values(formattedValue))))"}
 ALL = "(all)"                     # the tick box for every source file, or every level and group
 FILE_COLUMN = "file"              # which source file a word comes from, when the words of several are mixed
 DOUBLE_CLICK_PAUSE = 0.5          # seconds after a click on OK or X in which they ignore the next click
@@ -137,7 +140,7 @@ class TickList:
                                  cursor="hand2")
         self.button.grid(row=1, column=column, padx=10)
         self.button.bind("<Button-1>", self.open)
-        self.show_choice()
+        # the button stays empty until set_options() says what can be ticked, so while the app loads
 
     def get(self):
         """[ALL], or the ticked options in list order."""
@@ -427,24 +430,38 @@ def find_languages(client):
 def empty_words(columns=COLUMNS):
     return pd.DataFrame({name: pd.Series(dtype="object") for name in columns})
 
-def read_words(sheet, learned=False):
+def read_rows(sheet):
+    """Everything in a tab, row by row, up to its last row that holds anything; [] for no tab."""
+    return sheet.get_all_values() if sheet is not None else []
+
+def rows_of(tab):
     """
-    Read one tab into a words table. A tab that does not exist yet (None) or has
-    nothing in it counts as empty. Levels are kept as text, so they can be numbers
-    or group names.
+    Everything in one tab of the file contents that read_file() fetches (GRID), as
+    read_rows() gives it: the text of each cell, up to the last row and column that
+    hold anything. Cells that are only formatted count as empty.
+    """
+    rows = []
+    for grid in tab.get("data", []):
+        for row in grid.get("rowData", []):
+            texts = [cell.get("formattedValue", "") for cell in row.get("values", [])]
+            while texts and texts[-1] == "":
+                texts.pop()
+            rows.append(texts)
+    while rows and not rows[-1]:
+        rows.pop()
+    width = max(map(len, rows), default=0)
+    return [row + [""] * (width - len(row)) for row in rows]
+
+def words_from_rows(rows, sheet, learned=False):
+    """
+    The words table in the rows read from a tab (sheet). A tab that does not exist
+    yet (no rows) or has nothing in it counts as empty. Levels are kept as text, so
+    they can be numbers or group names.
     Blank rows and rows without a word or a level are skipped.
     With learned=True (the words_to_learn tab) the table also gets a column per
     direction: 'yes' (in any case) counts as learned, anything else as not yet;
     a missing column counts as nothing learned yet.
     """
-    return words_from_rows(read_rows(sheet), sheet, learned)
-
-def read_rows(sheet):
-    """Everything in a tab, row by row, up to its last row that holds anything; [] for no tab."""
-    return sheet.get_all_values() if sheet is not None else []
-
-def words_from_rows(rows, sheet, learned=False):
-    """The words table in the rows read from a tab, as read_words describes it."""
     columns = LEARN_COLUMNS if learned else COLUMNS
     if not any(str(cell).strip() for row in rows for cell in row):  # an empty tab reads as [[]]
         return empty_words(columns)
@@ -530,37 +547,75 @@ def copy_new_words(book, learn, archive):
     print(f"Copied {len(missing)} new word(s) from {LEARN_SHEET} to {ALL_SHEET} in '{book.title}'.")
     return archive, len(missing)
 
+def connect():
+    """Log in to Google and find the source files; returns (client, languages). Runs in the background."""
+    google = gspread.service_account(filename=KEY_FILE)
+    return google, find_languages(google)
+
+def read_file(key):
+    """
+    Open one source file and read both tabs, fill in missing tabs and copy its new
+    words into 'words_to_learn_all'. Returns (book, words_to_learn table,
+    words_to_learn_all table, words_to_learn tab). Runs in the background, so it
+    touches nothing of the window.
+    """
+    # Opening the file and reading all its tabs at the same time: the two calls to
+    # Google take as long as one.
+    with futures.ThreadPoolExecutor() as calls:
+        opening = calls.submit(client.open_by_key, key)
+        reading = calls.submit(client.http_client.fetch_sheet_metadata, key, GRID)
+        book, contents = opening.result(), reading.result()
+    tabs, rows = {}, {}
+    for tab in contents["sheets"]:
+        title = tab["properties"]["title"]
+        tabs[title] = gspread.Worksheet(book, tab["properties"], book.id, book.client)  # as book.worksheets() does
+        rows[title] = rows_of(tab)
+    archive = words_from_rows(rows.get(ALL_SHEET, []), tabs.get(ALL_SHEET))
+    learn = words_from_rows(rows.get(LEARN_SHEET, []), tabs.get(LEARN_SHEET), learned=True)
+
+    # Neither tab has to exist yet: in a new file you only fill in
+    # 'words_to_learn', and 'words_to_learn_all' is filled from it below.
+    if LEARN_SHEET not in tabs:
+        learn = with_learned_columns(archive)
+        tabs[LEARN_SHEET] = write_words(book, LEARN_SHEET, learn, None)
+    if ALL_SHEET not in tabs:
+        write_words(book, ALL_SHEET, archive, None)
+    archive, _copied = copy_new_words(book, learn, archive)
+    return book, learn, archive, tabs[LEARN_SHEET]
+
 def load_files(names):
     """
-    Load these source files fresh: open each Google Sheet, fill in missing tabs and
-    copy its new words into 'words_to_learn_all'. A file that cannot be loaded is
-    left out, and one message lists every such file.
+    Load these source files fresh, all at the same time (see read_file). A file that
+    cannot be loaded is left out, and one message lists every such file.
     """
+    jobs = {name: google_calls.submit(read_file, languages[name]) for name in names}
+    wait_for(jobs.values())
     problems = []
-    for name in names:
-        try:
-            book = client.open_by_key(languages[name])
-            tabs = {sheet.title: sheet for sheet in book.worksheets()}
-            archive = read_words(tabs.get(ALL_SHEET))
-            learn = read_words(tabs.get(LEARN_SHEET), learned=True)
-
-            # Neither tab has to exist yet: in a new file you only fill in
-            # 'words_to_learn', and 'words_to_learn_all' is filled from it below.
-            if LEARN_SHEET not in tabs:
-                learn = with_learned_columns(archive)
-                tabs[LEARN_SHEET] = write_words(book, LEARN_SHEET, learn, None)
-            if ALL_SHEET not in tabs:
-                write_words(book, ALL_SHEET, archive, None)
-            archive, _copied = copy_new_words(book, learn, archive)
-        except Exception as error:
+    for name, job in jobs.items():
+        if job.exception() is not None:
             forget_file(name)
-            problems.append(f"Could not load '{FILE_PREFIX}{name}':\n{error}")
+            problems.append(f"Could not load '{FILE_PREFIX}{name}':\n{job.exception()}")
             continue
+        book, learn, archive, learn_tab = job.result()
         books[name], learn_lists[name], saved_lists[name], all_lists[name] = book, learn, learn, archive
-        learn_tabs[name] = tabs[LEARN_SHEET]  # saves use it without looking it up again
+        learn_tabs[name] = learn_tab  # saves use it without looking it up again
     combine_files()
     if problems:
         messagebox.showerror("Flashcards", "\n\n".join(problems))
+
+def wait_for(jobs):
+    """
+    Wait until these jobs (futures of google_calls) are done. Meanwhile the window
+    keeps drawing itself and can be moved, but shows a busy cursor and takes no
+    clicks. Closing the window meanwhile ends the app.
+    """
+    try:
+        window.tk.call("tk", "busy", "hold", window)
+        while futures.wait(jobs, timeout=0.02).not_done:
+            window.update()
+        window.tk.call("tk", "busy", "forget", window)
+    except TclError:  # the window is gone
+        raise SystemExit from None
 
 def change_files(changed):
     """
@@ -908,7 +963,9 @@ save_queue = queue.Queue()      # the answers for the save thread
 finished_saves = queue.Queue()  # (save, words in the tab afterwards, error) back from the save thread
 save_check = None               # the window's next look at finished saves
 answers_open_at = 0.0           # OK and X ignore clicks until then (see answer)
-df_all, df_learn = empty_words(COLUMNS + [FILE_COLUMN]), empty_words(LEARN_COLUMNS + [FILE_COLUMN])
+# The threads that load the source files, four files at a time: each of them makes two
+# calls to Google at once, and requests keeps ten connections to Google open.
+google_calls = futures.ThreadPoolExecutor(max_workers=4)
 
 def scope():
     return selected_scope.get()
@@ -953,22 +1010,12 @@ def give_up(message):
 if not os.path.exists(KEY_FILE):
     give_up(f"The Google key file is missing:\n{KEY_FILE}\n\n"
             "See 'Google Sheets setup' in the README.")
-try:
-    client = gspread.service_account(filename=KEY_FILE)
-    languages = find_languages(client)
-except Exception as error:
-    give_up(f"Could not connect to Google Sheets:\n{error}")
-if not languages:
-    give_up(f"No Google Sheet named '{FILE_PREFIX}<name>' is shared with the app yet.\n\n"
-            "See 'Google Sheets setup' in the README.")
 
 settings = read_settings()
 selected_scope = StringVar(value=remembered_option("scope", SCOPES))
 selected_direction = StringVar(value=remembered_option("direction", DIRECTIONS))
 selected_timer = StringVar(value=TIMER_STOPPED)
 file_list = TickList(controls, 0, "Source File:", change_files, "files")
-file_list.set_options(languages)
-file_list.set(remembered_files() or [next(iter(languages))])  # as ticked last time, else the first file
 scope_button = add_toggle(controls, 1, "Scope:", selected_scope, SCOPES, change_scope)
 level_list = TickList(controls, 2, "Level/Group:", change_groups, "levels")
 direction_button = add_toggle(card_controls, 0, "Direction:", selected_direction, DIRECTIONS, change_direction, width=22)
@@ -976,6 +1023,29 @@ timer_dropdown = add_control(card_controls, 1, "Time in Seconds:", selected_time
 
 threading.Thread(target=save_in_background, daemon=True).start()
 window.protocol("WM_DELETE_WINDOW", close_app)
+
+# The window shows right away; connecting to Google and reading your words take a few seconds.
+set_card_text("", "Loading your words...", "black")
+center_window()
+window.update()
+try:
+    import gspread
+    connecting = google_calls.submit(connect)  # goes on while pandas is imported
+    import pandas as pd
+except ImportError:
+    window.destroy()  # Flashcards.pyw names the missing package in a message box of its own
+    raise
+df_all, df_learn = empty_words(COLUMNS + [FILE_COLUMN]), empty_words(LEARN_COLUMNS + [FILE_COLUMN])
+wait_for([connecting])
+if connecting.exception() is not None:
+    give_up(f"Could not connect to Google Sheets:\n{connecting.exception()}")
+client, languages = connecting.result()
+if not languages:
+    give_up(f"No Google Sheet named '{FILE_PREFIX}<name>' is shared with the app yet.\n\n"
+            "See 'Google Sheets setup' in the README.")
+
+file_list.set_options(languages)
+file_list.set(remembered_files() or [next(iter(languages))])  # as ticked last time, else the first file
 load_files(chosen_files())
 level_list.set_options(groups_of(current_words()))
 level_list.set(remembered_names("levels"))  # as ticked last time, as far as they still have words; else (all)
@@ -983,6 +1053,5 @@ level_list.set(remembered_names("levels"))  # as ticked last time, as far as the
 settings = {"source_files": file_list.get(), "levels": remembered_names("levels") or [ALL],
             "scope": scope(), "direction": direction()}
 start_cards()
-center_window()
 
 window.mainloop()
