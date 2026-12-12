@@ -13,6 +13,8 @@ Click on the card to turn it over and see the translation, or let a timer turn i
 
 If you knew the translation, you can click on the right green OK button and the word is marked as learned in that direction (see *Direction* below). Once you know it both ways, it is removed from your list of words to learn. If you click on the red X, the word is kept in the list and will be displayed for review again.
 
+The next card shows right after your click, and the app saves your answer to Google Sheets in the background, one answer after another. If a save fails, for example without internet, the app tells you and the word is back on your list. When you close the window, the app first finishes the saves still under way, which can take a second. A double-click on OK or X answers only one card: a second click within half a second of the first is ignored.
+
 On the top of the GUI, there are two rows of dropdowns and buttons. The first row chooses which words you get:
 
 - **Source File:** the Google Sheets to learn from, one per language (see below). `flash_german` appears as `german`. Tick one file or several: the cards then mix the words of all ticked files, and each card names its file next to the level, such as *Foreign (german, 1)*. *(all)* ticks every file, from the next start on also the ones you create later. A file that cannot be loaded is named in a message and left out, and it is tried again the next time you close the list.
@@ -50,7 +52,7 @@ Each file has two tabs (sheets):
 
 When adding new words, you add them only into the `words_to_learn` tab. New words are copied into `words_to_learn_all` when you start the app or tick the file in the Source File list, so that they are saved for repeated review.
 
-Changes you make in the `words_to_learn` tab while the app is running are not lost. Before every save the app reads that tab again (in the file of the word on the card), puts your click into what it finds there and saves the result. So words you add, translations you correct and `yes` marks you type or delete are picked up at the next save, and a word you have just added appears in the cards and in the Level/Group dropdown as soon as you click the green OK or the red X. Reading the tab first is why a save takes a moment longer than it used to. The `words_to_learn_all` tab is left alone while you learn: new words are copied into it only when you start the app or tick the file in the Source File list.
+Changes you make in the `words_to_learn` tab while the app is running are not lost. Before every save the app reads that tab again (in the file of the word on the card), puts your click into what it finds there and saves the result. So words you add, translations you correct and `yes` marks you type or delete are picked up at the next save, and a word you have just added comes up in the cards and in the Level/Group list once that save has finished, usually within a second of your click. If the word on the card has meanwhile been deleted or marked as learned in the tab, it makes way for another one. The `words_to_learn_all` tab is left alone while you learn: new words are copied into it only when you start the app or tick the file in the Source File list.
 
 Two computers at the same time are no longer much of a problem: every save starts from what the sheet holds at that moment, so each one keeps what the other has saved before it. Only two saves at the very same moment can still clash.
 

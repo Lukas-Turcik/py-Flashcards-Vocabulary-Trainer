@@ -2,8 +2,11 @@ BACKGROUND_COLOR = "#B1DDC6"
 
 import json
 import os
+import queue
 import re
 import sys
+import threading
+import time
 import traceback
 from tkinter import *
 from tkinter import font as tkfont
@@ -23,6 +26,8 @@ ALL_SHEET = "words_to_learn_all"  # tab with every word ever added (filled autom
 SCOPES = {"Words to learn": LEARN_SHEET, "All Words": ALL_SHEET}  # Scope button -> tab
 ALL = "(all)"                     # the tick box for every source file, or every level and group
 FILE_COLUMN = "file"              # which source file a word comes from, when the words of several are mixed
+DOUBLE_CLICK_PAUSE = 0.5          # seconds after a click on OK or X in which they ignore the next click
+SAVE_CHECK_MS = 100               # how often the window looks whether a background save has finished
 COLUMNS = ["foreign", "translation", "level"]
 KEY_COLS = ["foreign", "level"]  # a word is identified by its spelling *and* its level/group
 DIRECTIONS = ["Foreign -> Translation", "Translation -> Foreign"]  # which side the card shows first
@@ -432,8 +437,15 @@ def read_words(sheet, learned=False):
     direction: 'yes' (in any case) counts as learned, anything else as not yet;
     a missing column counts as nothing learned yet.
     """
+    return words_from_rows(read_rows(sheet), sheet, learned)
+
+def read_rows(sheet):
+    """Everything in a tab, row by row, up to its last row that holds anything; [] for no tab."""
+    return sheet.get_all_values() if sheet is not None else []
+
+def words_from_rows(rows, sheet, learned=False):
+    """The words table in the rows read from a tab, as read_words describes it."""
     columns = LEARN_COLUMNS if learned else COLUMNS
-    rows = sheet.get_all_values() if sheet is not None else []
     if not any(str(cell).strip() for row in rows for cell in row):  # an empty tab reads as [[]]
         return empty_words(columns)
     words = pd.DataFrame(rows[1:], columns=[str(name).strip().lower() for name in rows[0]])
@@ -460,10 +472,12 @@ def open_sheet(book, sheet_title):
     except gspread.WorksheetNotFound:
         return None
 
-def write_words(book, sheet_title, words, sheet):
+def write_words(book, sheet_title, words, sheet, used_rows=None):
     """
-    Replace the contents of one tab with a words table. The caller passes the tab
-    it has looked up already, or None when the file has not got it: then it is created.
+    Replace the contents of one tab with a words table and return the tab. The caller
+    passes the tab it has looked up already, or None when the file has not got it:
+    then it is created. used_rows is how many rows held anything when the tab was
+    read; rows below the new list are blanked up to there (without it: to the end).
     words_to_learn gets the learned columns too, words_to_learn_all only the words.
     """
     columns = LEARN_COLUMNS if sheet_title == LEARN_SHEET else COLUMNS
@@ -478,8 +492,10 @@ def write_words(book, sheet_title, words, sheet):
         sheet.add_cols(len(columns) - sheet.col_count)
     # Blank out what is left below the new list in the same call, so the tab is
     # never empty half-way through a save.
-    blanks = [[""] * len(columns)] * (sheet.row_count - len(values))
+    old_rows = sheet.row_count if used_rows is None else used_rows
+    blanks = [[""] * len(columns)] * max(0, old_rows - len(values))
     sheet.update(values + blanks, range_name="A1")
+    return sheet
 
 def keys_of(df):
     """The (foreign, level) pairs of a words table, as a set."""
@@ -532,16 +548,16 @@ def load_files(names):
             # 'words_to_learn', and 'words_to_learn_all' is filled from it below.
             if LEARN_SHEET not in tabs:
                 learn = with_learned_columns(archive)
-                write_words(book, LEARN_SHEET, learn, None)
+                tabs[LEARN_SHEET] = write_words(book, LEARN_SHEET, learn, None)
             if ALL_SHEET not in tabs:
                 write_words(book, ALL_SHEET, archive, None)
             archive, _copied = copy_new_words(book, learn, archive)
         except Exception as error:
-            for tables in (books, learn_lists, all_lists):
-                tables.pop(name, None)
+            forget_file(name)
             problems.append(f"Could not load '{FILE_PREFIX}{name}':\n{error}")
             continue
-        books[name], learn_lists[name], all_lists[name] = book, learn, archive
+        books[name], learn_lists[name], saved_lists[name], all_lists[name] = book, learn, learn, archive
+        learn_tabs[name] = tabs[LEARN_SHEET]  # saves use it without looking it up again
     combine_files()
     if problems:
         messagebox.showerror("Flashcards", "\n\n".join(problems))
@@ -552,17 +568,22 @@ def change_files(changed):
     ones that are not loaded (just ticked, or not loadable last time) and show a card
     from the new mix. A new choice is remembered for the next start.
     """
+    wait_for_saves()  # the answers of the files on show go into their sheets first
     if changed:
         remember_choice("source_files", file_list.get())
     wanted = chosen_files()
     dropped = [name for name in books if name not in wanted]
     for name in dropped:
-        for tables in (books, learn_lists, all_lists):
-            del tables[name]
+        forget_file(name)
     missing = [name for name in wanted if name not in books]
     load_files(missing)
     if dropped or missing:
         start_cards()
+
+def forget_file(name):
+    """Drop everything the app holds of a source file."""
+    for tables in (books, learn_lists, saved_lists, all_lists, learn_tabs):
+        tables.pop(name, None)
 
 def chosen_files():
     """The source files ticked in the Source File list; '(all)' stands for every one."""
@@ -647,77 +668,189 @@ def this_word(words=None):
         rows &= words[FILE_COLUMN] == chosen_file
     return rows
 
+class Save:
+    """One answer to save: change() of save_learn, for the words_to_learn tab of one source file."""
+    def __init__(self, name, change, problem):
+        self.name, self.book, self.change, self.problem = name, books[name], change, problem
+
 def save_learn(change, problem):
     """
     Save a change to the 'words_to_learn' tab of the file the word on the card comes
-    from, starting from what the tab holds now, so words and marks you edited there by
-    hand are kept. change() gets the table as
-    read back and returns the table to save, or None when there is nothing to save.
-    The file's list in the app becomes what the sheet holds afterwards. A save is one look-up, one read
-    and one write, which takes a little longer than writing alone.
-    Shows 'problem' and changes nothing if the tab could not be read or written;
-    returns False only then.
-    OK and X are off while the app waits for the sheet, so a click that comes in
-    meanwhile, such as the second half of a double-click, does not answer the next card.
+    from. change() gets a words_to_learn table and returns the changed table, or None
+    when there is nothing to change.
+    The app takes the change at once, so the next card can show right away, and saves
+    it in the background, one save after another. Each save reads the tab first and
+    makes the change in what it holds then, so words and marks you edited there by
+    hand are kept. If a save fails, 'problem' and the error are shown and the change
+    is taken back: the word is on the list again.
     """
-    set_answer_buttons("disabled")
-    try:
-        book = books[chosen_file]
-        sheet = open_sheet(book, LEARN_SHEET)  # deleted by hand: counts as an empty tab
-        fresh = read_words(sheet, learned=True)
-        updated = change(fresh)
-        if updated is not None:
-            write_words(book, LEARN_SHEET, updated, sheet)
-    except Exception as error:
-        messagebox.showerror("Flashcards", f"{problem}\n{error}")
-        return False
-    finally:
-        # Tk handles the clicks that came in meanwhile before it runs idle tasks,
-        # so those clicks still find the buttons off.
-        window.after_idle(release_answer_buttons)
-    learn_lists[chosen_file] = fresh if updated is None else updated
+    save = Save(chosen_file, change, problem)
+    pending_saves.append(save)
+    show_answers(save.name)
+    save_queue.put(save)
+    watch_saves()
+
+def show_answers(name):
+    """learn_lists[name]: the file's words_to_learn as the sheet last held it, with the answers not saved yet."""
+    words = saved_lists[name]
+    for save in pending_saves:
+        if save.name == name:
+            changed = save.change(words)
+            words = words if changed is None else changed
+    learn_lists[name] = words
     combine_files()
-    return True
+
+def save_in_background():
+    """The save thread: runs the saves one after another. It never touches the window."""
+    while True:
+        save = save_queue.get()
+        try:
+            finished_saves.put((save, write_save(save), None))
+        except Exception as error:
+            finished_saves.put((save, None, error))
+        finally:
+            save_queue.task_done()
+
+def write_save(save):
+    """
+    Read the tab, make the change and write it back; returns what the tab holds then.
+    The tab kept from before is used without looking it up; if that fails (it may have
+    been deleted, renamed or resized by hand) the tab is looked up and the save tried once more.
+    """
+    sheet = learn_tabs.get(save.name)
+    if sheet is not None:
+        try:
+            return change_tab(save, sheet)
+        except Exception:
+            pass
+    return change_tab(save, open_sheet(save.book, LEARN_SHEET))  # deleted by hand: counts as an empty tab
+
+def change_tab(save, sheet):
+    """One try of write_save on this tab (None: the file has not got it)."""
+    rows = read_rows(sheet)
+    words = words_from_rows(rows, sheet, learned=True)
+    changed = save.change(words)
+    if changed is not None:
+        sheet = write_words(save.book, LEARN_SHEET, changed, sheet, used_rows=len(rows))
+        words = changed
+    if sheet is not None:
+        learn_tabs[save.name] = sheet
+    return words
+
+def watch_saves():
+    """Look in a moment whether saves have finished."""
+    global save_check
+    if save_check is None:
+        save_check = window.after(SAVE_CHECK_MS, check_saves)
+
+def check_saves():
+    global save_check
+    save_check = None
+    take_finished_saves()
+    if pending_saves:
+        watch_saves()
+
+def take_finished_saves():
+    """
+    Take in the saves that have finished: the file's list becomes what its sheet holds
+    now, with the answers still to save on top. A save that failed is shown, and its
+    change is gone from the list. The card makes way if its word has left the list
+    meanwhile (edited by hand), and an empty card shows a word again if there is one.
+    """
+    global save_check
+    names, problems = set(), []
+    while True:
+        try:
+            save, words, error = finished_saves.get_nowait()
+        except queue.Empty:
+            break
+        pending_saves.remove(save)
+        if save.name not in saved_lists:
+            continue  # the file is no longer ticked
+        names.add(save.name)
+        if error is None:
+            saved_lists[save.name] = words
+        else:
+            problems.append(f"{save.problem}\n{error}")
+    if not pending_saves and save_check is not None:
+        window.after_cancel(save_check)
+        save_check = None
+    if not names:
+        return
+    for name in names:
+        show_answers(name)
+    if problems:
+        messagebox.showerror("Flashcards", "\n\n".join(problems))
+    if card_side is None:
+        if not current_words().empty:
+            start_cards()
+    elif not this_word(current_words()).any():
+        get_word()
+
+def wait_for_saves():
+    """Wait until every answer is saved, and take in the results."""
+    if pending_saves:
+        save_queue.join()
+        take_finished_saves()
+
+def close_app():
+    """Closing the window: the answers not saved yet are saved first."""
+    if pending_saves:
+        window.title("Flashcards - saving...")
+        window.update_idletasks()
+        wait_for_saves()
+    window.destroy()
 
 def set_answer_buttons(state):
     """Switch the green OK and the red X on ('normal') or off ('disabled')."""
     right_button.config(state=state)
     wrong_button.config(state=state)
 
-def release_answer_buttons():
-    """OK and X on again after a save, unless the card says there is no word left to answer."""
-    if card_side is not None:
-        set_answer_buttons("normal")
+def answer(action):
+    """
+    A click on OK or X. The second click of a double-click comes within
+    DOUBLE_CLICK_PAUSE of the first and is ignored, so it does not answer the next
+    card as well.
+    """
+    global answers_open_at
+    now = time.monotonic()
+    if now < answers_open_at:
+        return
+    answers_open_at = now + DOUBLE_CLICK_PAUSE
+    action()
 
 def remove_word():
     """
     Green OK: in 'Words to learn' the word is learned in the chosen direction,
     which is saved as 'yes' in its column. Learned both ways, it leaves the list.
     """
+    if card_side is None:
+        return  # no word on the card
     if SCOPES[scope()] == ALL_SHEET:
         # Reviewing 'All Words' never deletes anything: that tab keeps every word.
         get_word()
         return
+    word, level_text, way = foreign, chosen_level, direction()  # this card's, also when it is saved later
 
     def learn(words):
-        rows = this_word(words)
+        rows = (words["foreign"] == word) & (words["level"] == level_text)
         if not rows.any():
             return None  # the word is no longer in the tab: don't put it back there
         words = words.copy()
-        words.loc[rows, direction()] = LEARNED
+        words.loc[rows, way] = LEARNED
         learned_both_ways = (words[DIRECTIONS] == LEARNED).all(axis=1)
         return words[~learned_both_ways].reset_index(drop=True)
 
-    if not save_learn(learn, "Your progress could not be saved to Google Sheets, "
-                             "so the word stays in the list:"):
-        return
+    save_learn(learn, "Your progress could not be saved to Google Sheets, so the word stays in the list:")
     get_word()
 
 def wrong_answer():
     """Red X: show the next card. In 'All Words', also put the word back on the learning list
     for the chosen direction."""
-    if SCOPES[scope()] == ALL_SHEET and not relearn_word():
-        return
+    if card_side is None:
+        return  # no word on the card
+    if SCOPES[scope()] == ALL_SHEET:
+        relearn_word()
     get_word()
 
 def relearn_word():
@@ -726,25 +859,26 @@ def relearn_word():
     direction: clear its 'yes' there, or add the word again if it has left the
     list (then it was learned both ways, so the other direction stays learned).
     A word that is to learn this way already needs no save: nothing is written.
-    Returns False if it could not be saved.
     """
     rows = this_word()
     if rows.any() and not (df_learn.loc[rows, direction()] == LEARNED).any():
-        return True  # still to learn this way: nothing to read and nothing to save
+        return  # still to learn this way: nothing to read and nothing to save
+    # this card's word, also when it is saved later
+    word, meaning, level_text, way, other_way = foreign, translation, chosen_level, direction(), other_direction()
 
     def put_back(words):
-        rows = this_word(words)
+        rows = (words["foreign"] == word) & (words["level"] == level_text)
         if rows.any():
-            if not (words.loc[rows, direction()] == LEARNED).any():
+            if not (words.loc[rows, way] == LEARNED).any():
                 return None  # it is to learn this way in the tab already
             words = words.copy()
-            words.loc[rows, direction()] = ""
+            words.loc[rows, way] = ""
             return words
-        word_row = pd.DataFrame([{"foreign": foreign, "translation": translation, "level": chosen_level,
-                                  direction(): "", other_direction(): LEARNED}])[LEARN_COLUMNS]
+        word_row = pd.DataFrame([{"foreign": word, "translation": meaning, "level": level_text,
+                                  way: "", other_way: LEARNED}])[LEARN_COLUMNS]
         return word_row if words.empty else pd.concat([words, word_row], ignore_index=True)
 
-    return save_learn(put_back, "The word could not be put back on your learning list:")
+    save_learn(put_back, "The word could not be put back on your learning list:")
 
 def rebuild_nested_dict():
     global nested_dict
@@ -756,17 +890,24 @@ def rebuild_nested_dict():
 
 ##Buttons
 right_image = load_image("right.png")
-right_button = Button(image=right_image, highlightthickness=0,command=remove_word)
+right_button = Button(image=right_image, highlightthickness=0, command=lambda: answer(remove_word))
 right_button.grid(row=3, column=1)
 
 wrong_image = load_image("wrong.png")
-wrong_button = Button(image=wrong_image, highlightthickness=0,command=wrong_answer)
+wrong_button = Button(image=wrong_image, highlightthickness=0, command=lambda: answer(wrong_answer))
 wrong_button.grid(row=3, column=0)
 
 nested_dict = {}
 books = {}        # source file -> its Google Sheet, for every ticked file that is loaded
-learn_lists = {}  # source file -> its words_to_learn table
+learn_lists = {}  # source file -> its words_to_learn table as the cards use it: with the answers not saved yet
+saved_lists = {}  # source file -> its words_to_learn table as the sheet held it at the last load or save
 all_lists = {}    # source file -> its words_to_learn_all table
+learn_tabs = {}   # source file -> its words_to_learn tab, kept so a save need not look it up
+pending_saves = []              # the answers not saved yet, oldest first
+save_queue = queue.Queue()      # the answers for the save thread
+finished_saves = queue.Queue()  # (save, words in the tab afterwards, error) back from the save thread
+save_check = None               # the window's next look at finished saves
+answers_open_at = 0.0           # OK and X ignore clicks until then (see answer)
 df_all, df_learn = empty_words(COLUMNS + [FILE_COLUMN]), empty_words(LEARN_COLUMNS + [FILE_COLUMN])
 
 def scope():
@@ -833,6 +974,8 @@ level_list = TickList(controls, 2, "Level/Group:", change_groups, "levels")
 direction_button = add_toggle(card_controls, 0, "Direction:", selected_direction, DIRECTIONS, change_direction, width=22)
 timer_dropdown = add_control(card_controls, 1, "Time in Seconds:", selected_timer, TIMER_OPTIONS, change_timer, width=24)
 
+threading.Thread(target=save_in_background, daemon=True).start()
+window.protocol("WM_DELETE_WINDOW", close_app)
 load_files(chosen_files())
 level_list.set_options(groups_of(current_words()))
 level_list.set(remembered_names("levels"))  # as ticked last time, as far as they still have words; else (all)

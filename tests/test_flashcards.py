@@ -23,6 +23,8 @@ import runpy
 import shutil
 import sys
 import tempfile
+import threading
+import time
 import tkinter
 import tkinter.messagebox
 import traceback
@@ -49,8 +51,10 @@ class FakeSheet:
         self._col_count = col_count
         self.updates = 0
         self.reads = 0
-        self.fail = False       # the next write fails
-        self.fail_read = False  # the next read fails
+        self.fail = False       # every write fails
+        self.fail_read = False  # every read fails
+        self.fail_once = False  # the next write fails, the one after works
+        self.deleted = False    # deleted in the browser: the API cannot find it by its name any more
 
     @property
     def row_count(self):
@@ -67,6 +71,8 @@ class FakeSheet:
         self._col_count += cols
 
     def get_all_values(self):
+        if self.deleted:
+            raise Exception(f"Unable to parse range: '{self.title}'")
         if self.fail_read:
             raise ConnectionError("no internet (simulated)")
         self.reads += 1
@@ -79,7 +85,10 @@ class FakeSheet:
         return [r + [""] * (width - len(r)) for r in rows]
 
     def update(self, values, range_name=None, raw=True):
-        if self.fail:
+        if self.deleted:
+            raise Exception(f"Unable to parse range: '{self.title}'")
+        if self.fail or self.fail_once:
+            self.fail_once = False
             raise ConnectionError("no internet (simulated)")
         assert range_name == "A1", range_name
         values = [list(v) for v in values]
@@ -100,11 +109,16 @@ class FakeBook:
     def __init__(self, title, sheets):
         self.title = title
         self.sheets = sheets
+        self.lookups = 0        # how often the app looked a tab up by its name
 
     def worksheets(self, exclude_hidden=False):
         return list(self.sheets)
 
     def worksheet(self, title):
+        self.lookups += 1
+        return self.tab(title)
+
+    def tab(self, title):
         for sheet in self.sheets:
             if sheet.title == title:
                 return sheet
@@ -116,8 +130,6 @@ class FakeBook:
         self.sheets.append(sheet)
         return sheet
 
-    def tab(self, title):
-        return self.worksheet(title)
 
 
 class FakeClient:
@@ -206,9 +218,34 @@ def start_app(*books, key=True, auth_error=None, entry="main.py", settings=None)
             ns = ns["flashcards"]
     finally:
         os.chdir(previous_folder)
-    app = ns["get_word"].__globals__
+    app = App(ns["get_word"].__globals__)
     windows.append(app["window"])
     return app
+
+
+class App:
+    """
+    The globals of a started app. remove_word and wrong_answer, called through it, also
+    wait until the save they started has finished, like someone who looks at the sheet
+    only afterwards. app.ns[...] gives the plain functions, which do not wait.
+    """
+    WAITING = ("remove_word", "wrong_answer")
+
+    def __init__(self, ns):
+        self.ns = ns
+
+    def __getitem__(self, name):
+        value = self.ns[name]
+        if name not in self.WAITING:
+            return value
+
+        def answer_and_wait():
+            value()
+            self.ns["wait_for_saves"]()
+        return answer_and_wait
+
+    def __setitem__(self, name, value):
+        self.ns[name] = value
 
 
 def marks(sheet):
@@ -623,17 +660,16 @@ def test_wrong_in_words_to_learn_saves_nothing():
     assert (g.tab("words_to_learn").updates, g.tab("words_to_learn_all").updates) == before
 
 
-def test_wrong_in_all_words_save_fails_keeps_card():
+def test_wrong_in_all_words_save_fails_takes_it_back():
     g = book("flash_german", ["eins;one;1"], all_=ARCHIVE)
     app = start_app(g)
     set_scope(app, "All Words")
     on_card(app, "cat", "macka", "animals")
-    shown = card(app)
     g.tab("words_to_learn").fail = True
     app["wrong_answer"]()
     assert errors() and "could not be put back" in errors()[-1], errors()
-    assert card(app) == shown, card(app)
-    assert len(app["df_learn"]) == 1
+    assert len(app["df_learn"]) == 1           # cat is not on the list after all
+    assert g.tab("words_to_learn").words() == ["eins;one;1"]
 
 
 def test_learned_word_comes_back_after_review():
@@ -658,7 +694,6 @@ def test_learned_word_comes_back_after_review():
 
 # ---------------------------------------------- direction and timer ---
 
-import time
 
 
 def pump(app, seconds):
@@ -1108,7 +1143,9 @@ def test_tab_deleted_by_hand_is_recreated_on_save():
     g.sheets.append(learn_tab(["eins;one;1;yes;"]))
     app = start_app(g)
     set_scope(app, "All Words")
-    g.sheets = [s for s in g.sheets if s.title != "words_to_learn"]  # deleted in the browser
+    deleted = g.tab("words_to_learn")          # deleted in the browser
+    g.sheets.remove(deleted)
+    deleted.deleted = True
     on_card(app, "eins", "one", "1")
     app["wrong_answer"]()                      # X: forgotten again, back on the list
     assert g.tab("words_to_learn").get_all_values()[0] == LEARN_HEADER
@@ -1142,16 +1179,41 @@ def test_level_with_leading_zero_matches_what_is_saved():
                                               ("zwei", "1"): ("yes", "")}, marks(g.tab("words_to_learn"))
 
 
-def test_green_ok_reads_the_tab_once_and_writes_once():
+def test_green_ok_reads_once_and_writes_once_without_a_look_up():
     g = book("flash_german", ["eins;one;1", "zwei;two;1"], all_=["eins;one;1", "zwei;two;1"])
     app = start_app(g)
     learn, archive = g.tab("words_to_learn"), g.tab("words_to_learn_all")
     archive_before = (archive.reads, archive.updates)
-    learn.reads, learn.updates = 0, 0
+    learn.reads, learn.updates, lookups = 0, 0, g.lookups
     show(app, "eins", "1")
     app["remove_word"]()
     assert (learn.reads, learn.updates) == (1, 1), (learn.reads, learn.updates)
+    assert g.lookups == lookups                # the tab kept from loading is used
     assert (archive.reads, archive.updates) == archive_before   # never touched by a save
+
+
+def test_save_writes_only_the_rows_in_use():
+    g = book("flash_german", all_=[])
+    g.sheets.append(learn_tab(["eins;one;1;;yes", "zwei;two;1;;", "drei;three;1;;"]))
+    app = start_app(g)
+    learn = g.tab("words_to_learn")
+    assert learn.row_count == 1000
+    show(app, "eins", "1")
+    app["remove_word"]()                       # learned both ways: it leaves the list
+    assert len(learn.last_values) == 4, len(learn.last_values)   # header, 2 words, 1 row blanked
+    assert learn.words() == ["zwei;two;1", "drei;three;1"], learn.words()
+
+
+def test_tab_changed_by_hand_is_looked_up_again():
+    g = book("flash_german", ["eins;one;1", "zwei;two;1"], all_=["eins;one;1", "zwei;two;1"])
+    app = start_app(g)
+    learn, lookups = g.tab("words_to_learn"), g.lookups
+    learn.fail_once = True                     # say, rows deleted in the browser: the kept tab is out of date
+    show(app, "eins", "1")
+    app["remove_word"]()
+    assert not errors(), errors()
+    assert g.lookups == lookups + 1            # looked up again, and the save tried once more
+    assert marks(learn)[("eins", "1")] == ("yes", ""), marks(learn)
 
 
 def test_wrong_in_all_words_still_to_learn_reads_nothing():
@@ -1165,28 +1227,92 @@ def test_wrong_in_all_words_still_to_learn_reads_nothing():
     assert (learn.reads, learn.updates) == (0, 0), (learn.reads, learn.updates)
 
 
-# ------------------------------------------------- clicks during a save ---
+# ------------------------------------------------- saving in the background ---
+
+def slow_writes(sheet):
+    """Hold every write to this tab until the returned event is set."""
+    go_on, write = threading.Event(), sheet.update
+
+    def held_write(values, range_name=None, raw=True):
+        assert go_on.wait(10), "the test never let the write through"
+        write(values, range_name, raw)
+    sheet.update = held_write
+    return go_on
+
+
+def test_next_card_shows_before_the_save_finishes():
+    g = book("flash_german", ["eins;one;1", "zwei;two;1"], all_=["eins;one;1", "zwei;two;1"])
+    app = start_app(g)
+    learn = g.tab("words_to_learn")
+    go_on = slow_writes(learn)
+    show(app, "eins", "1")
+    app.ns["remove_word"]()                    # returns while the sheet is still being written
+    assert card(app) == ("Foreign (1)", "zwei"), card(app)
+    assert app["df_learn"].set_index("foreign").loc["eins", F2T] == "yes"   # counts as learned at once
+    assert str(app["right_button"]["state"]) == "normal"
+    assert learn.updates == 0
+    go_on.set()
+    app["wait_for_saves"]()
+    assert marks(learn) == {("eins", "1"): ("yes", ""), ("zwei", "1"): ("", "")}, marks(learn)
+    assert not errors(), errors()
+
+
+def test_quick_answers_are_saved_one_after_another():
+    words = ["eins;one;1", "zwei;two;1", "drei;three;1"]
+    g = book("flash_german", words, all_=words)
+    app = start_app(g)
+    learn = g.tab("words_to_learn")
+    learn.reads, learn.updates = 0, 0
+    go_on = slow_writes(learn)
+    for word in ("eins", "zwei", "drei"):      # three cards answered before the first save is through
+        show(app, word, "1")
+        app.ns["remove_word"]()
+    assert card(app) == ("No words left to learn", "Well done!"), card(app)
+    go_on.set()
+    app["wait_for_saves"]()
+    assert (learn.reads, learn.updates) == (3, 3), (learn.reads, learn.updates)   # each save reads first
+    assert set(marks(learn).values()) == {("yes", "")}, marks(learn)
+
+
+def test_failed_save_brings_the_last_word_back():
+    g = book("flash_german", ["eins;one;1"], all_=["eins;one;1"])
+    app = start_app(g)
+    g.tab("words_to_learn").fail = True
+    app["remove_word"]()                       # the card said 'No words left' until the save failed
+    assert errors() and "could not be saved" in errors()[0], errors()
+    assert card(app) == ("Foreign (1)", "eins"), card(app)
+    assert str(app["right_button"]["state"]) == "normal"
+
 
 def test_double_click_on_ok_answers_only_one_card():
     g = book("flash_german", ["eins;one;1", "zwei;two;1"], all_=["eins;one;1", "zwei;two;1"])
     app = start_app(g)
     learn, ok = g.tab("words_to_learn"), app["right_button"]
-    app["window"].update()
-    write = learn.update
-
-    def write_while_clicked_again(values, range_name=None, raw=True):
-        learn.update = write
-        write(values, range_name, raw)
-        # the second click of a double-click comes in while the app still waits for the sheet
-        for event in ("<Enter>", "<ButtonPress-1>", "<ButtonRelease-1>"):
-            ok.event_generate(event, when="tail")
-
-    learn.update = write_while_clicked_again
     show(app, "eins", "1")
-    ok.invoke()                                # the first click
-    app["window"].update()                     # the clicks that came in meanwhile, then idle tasks
+    ok.invoke()                                # the first click: the next card shows at once
+    ok.invoke()                                # the second click of the double-click lands on it
+    app["wait_for_saves"]()
     assert list(marks(learn).values()).count(("yes", "")) == 1, marks(learn)
-    assert str(ok["state"]) == "normal"        # OK works again for the next card
+    time.sleep(app["DOUBLE_CLICK_PAUSE"])
+    ok.invoke()                                # a click a moment later answers the next card
+    app["wait_for_saves"]()
+    assert list(marks(learn).values()).count(("yes", "")) == 2, marks(learn)
+
+
+def test_closing_waits_for_the_saves():
+    g = book("flash_german", ["eins;one;1", "zwei;two;1"], all_=["eins;one;1", "zwei;two;1"])
+    app = start_app(g)
+    learn = g.tab("words_to_learn")
+    show(app, "eins", "1")
+    app.ns["remove_word"]()
+    app["close_app"]()                         # the window's X
+    assert marks(learn)[("eins", "1")] == ("yes", ""), marks(learn)
+    try:
+        app["window"].winfo_exists()
+        closed = False
+    except tkinter.TclError:
+        closed = True
+    assert closed
 
 
 # --------------------------------------------- several files and levels ---
