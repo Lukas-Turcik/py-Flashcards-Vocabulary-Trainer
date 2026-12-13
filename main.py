@@ -286,6 +286,8 @@ def show_front():
     draw_side("front")
     start_countdown()
     show_count()
+    if SCOPES[scope()] == ALL_SHEET:
+        reviewed.add(review_key(chosen_file, foreign, chosen_level))
 
 def show_count():
     """
@@ -405,10 +407,44 @@ def get_word():
         candidates = available_levels
     level_list.set_options(available_levels)  # a ticked level without words left drops out
 
-    chosen_level = random.choice(candidates)
-    new_word = random.choice(nested_dict[chosen_level])
+    choices = {level: nested_dict[level] for level in candidates}
+    if SCOPES[scope()] == ALL_SHEET:
+        choices = not_reviewed_yet(choices)
+    chosen_level = random.choice(list(choices))
+    new_word = random.choice(choices[chosen_level])
     foreign, translation, chosen_file = new_word["foreign"], new_word["translation"], new_word[FILE_COLUMN]
     show_front()
+
+def review_key(file, word, level):
+    """What the app notes of a card shown in 'All Words': its word, level and file, and the direction."""
+    return file, word, level, direction()
+
+def not_reviewed_yet(choices):
+    """
+    In 'All Words' each word comes up only once per session in each direction.
+    choices: level -> its words, as get_word() picks from them. Returns only the words
+    not shown yet, in the levels that still have some. Once every word in choices has
+    been shown, a message says so and they all come up again, each once, in a new
+    order; the word on the card is not the first of them.
+    """
+    def unseen(skip=None):
+        shown = reviewed | {skip}
+        left = {level: [word for word in words if review_key(word[FILE_COLUMN], word["foreign"], level) not in shown]
+                for level, words in choices.items()}
+        return {level: words for level, words in left.items() if words}
+
+    left = unseen()
+    if left:
+        return left
+    count = sum(len(words) for words in choices.values())
+    for level, words in choices.items():
+        reviewed.difference_update(review_key(word[FILE_COLUMN], word["foreign"], level) for word in words)
+    if count == 1:
+        return choices  # one word only: it simply comes again, without a message every time
+    messagebox.showinfo("Flashcards", f"You have gone through all {count} words ({direction()}).\n"
+                                      "They come up again now, each once, in a new order.")
+    # the word just shown comes again later in the new round, not as its first card
+    return unseen(skip=review_key(chosen_file, foreign, chosen_level)) or choices
 
 # ---------------------------- Levels and groups ------------------------------- #
 def normalise_level(text):
@@ -982,6 +1018,7 @@ count_label = Label(text="", font=COUNT_FONT, fg=COUNTDOWN_COLOR, bg=BACKGROUND_
 count_label.grid(row=3, column=0, columnspan=2)
 
 nested_dict = {}
+reviewed = set()  # All Words: review_key() of each card shown this session (see not_reviewed_yet)
 books = {}        # source file -> its Google Sheet, for every ticked file that is loaded
 learn_lists = {}  # source file -> its words_to_learn table as the cards use it: with the answers not saved yet
 saved_lists = {}  # source file -> its words_to_learn table as the sheet held it at the last load or save

@@ -1703,6 +1703,64 @@ def test_tick_list_all_box_escape_and_click_outside():
     assert chosen_groups(app) == ["(all)"], chosen_groups(app)
 
 
+# ------------------------------------ All Words: each word once per round ---
+
+def infos():
+    return [m for kind, m in dialogs if kind == "info"]
+
+
+def next_cards(app, how_many, answer="remove_word"):
+    """Answer the card on show and the ones after it; the words of the next how_many cards."""
+    words = []
+    for _ in range(how_many):
+        app[answer]()
+        words.append(card(app)[1])
+    return words
+
+
+def test_all_words_shows_each_word_once_then_starts_over():
+    app = start_app(book("flash_german", GROUPS, all_=GROUPS))
+    set_scope(app, "All Words")
+    first_round = [card(app)[1]] + next_cards(app, 6)
+    assert sorted(first_round) == sorted(w.split(";")[0] for w in GROUPS), first_round   # every word once
+    assert not infos(), infos()
+    second_round = next_cards(app, 7, answer="wrong_answer")   # X as well as OK
+    assert infos() and "gone through all 7 words" in infos()[0], infos()
+    assert second_round[0] != first_round[-1], (first_round, second_round)   # not the same card twice in a row
+    assert sorted(second_round) == sorted(first_round), second_round
+    assert len(infos()) == 1, infos()
+
+
+def test_all_words_round_of_the_ticked_levels():
+    app = start_app(book("flash_german", GROUPS, all_=GROUPS))
+    choose_groups(app, "animals")
+    set_scope(app, "All Words")
+    cards = [card(app)[1]] + next_cards(app, 2)
+    assert sorted(cards[:2]) == ["cat", "dog"] and cards[2] == cards[0], cards
+    assert infos() and "gone through all 2 words" in infos()[0], infos()
+
+
+def test_all_words_round_is_per_direction():
+    app = start_app(book("flash_german", GROUPS, all_=GROUPS))
+    set_scope(app, "All Words")
+    next_cards(app, 6)                         # every word Foreign -> Translation
+    set_direction(app, T2F)                    # the other way round, they are all new
+    cards = [card(app)[1]] + next_cards(app, 6)
+    assert len(set(cards)) == 7 and not infos(), (cards, infos())
+
+
+def test_all_words_with_one_word_repeats_it_without_a_message():
+    app = start_app(book("flash_german", ["eins;one;1"], all_=["eins;one;1"]))
+    set_scope(app, "All Words")
+    assert next_cards(app, 3) == ["eins"] * 3 and not infos(), infos()
+
+
+def test_words_to_learn_still_picks_at_random():
+    app = start_app(book("flash_german", ["eins;one;1", "zwei;two;1"], all_=["eins;one;1", "zwei;two;1"]))
+    next_cards(app, 10, answer="wrong_answer")  # X: the word stays on the list
+    assert not infos(), infos()                 # no rounds in Words to learn
+
+
 # ----------------------------------------------- the counter between X and OK ---
 
 def count(app):
