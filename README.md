@@ -15,6 +15,8 @@ If you knew the translation, you can click on the right green OK button and the 
 
 The next card shows right after your click, and the app saves your answer to Google Sheets in the background, one answer after another. If a save fails, for example without internet, the app tells you and the word is back on your list. When you close the window, the app first finishes the saves still under way, which can take a second. A double-click on OK or X answers only one card: a second click within half a second of the first is ignored.
 
+Between the X and the OK button, a counter shows how many words there are in the ticked source files and levels/groups (see below). In *Words to learn* it shows how many are still to learn in the chosen direction, out of every word there, such as *12 out of 40 words left*. The 40 also counts the words you have already learned, both ways ones included, which are only in *All Words* by now. Each OK takes one off the 12 at once. In *All Words* it counts every word, such as *40 words*, and stays the same while you review, as nothing is removed there. A word in two ticked files counts twice, as it also comes up twice.
+
 On the top of the GUI, there are two rows of dropdowns and buttons. The first row chooses which words you get:
 
 - **Source File:** the Google Sheets to learn from, one per language (see below). `flash_german` appears as `german`. Tick one file or several: the cards then mix the words of all ticked files, and each card names its file next to the level, such as *Foreign (german, 1)*. *(all)* ticks every file, from the next start on also the ones you create later. A file that cannot be loaded is named in a message and left out, and it is tried again the next time you close the list.

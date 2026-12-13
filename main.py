@@ -45,6 +45,7 @@ TITLE_FONT = ("Ariel",22,"italic")
 WORD_FONT = ("Ariel",30,"bold")
 NOTE_FONT = ("Ariel",24,"bold")   # the part of a word in brackets: a bit smaller than the word
 COUNTDOWN_FONT = ("Ariel",22,"bold")
+COUNT_FONT = ("Ariel",12,"bold")  # the number of words between X and OK
 IMAGE_SCALE = (3, 4)  # show the card and button pictures at 3/4 of their size, so the window fits a laptop screen
 
 # ---------------------------- UI SETUP ------------------------------- #
@@ -284,6 +285,28 @@ def show_front():
     """Show the first side of the current word and start the countdown, if one is set."""
     draw_side("front")
     start_countdown()
+    show_count()
+
+def show_count():
+    """
+    Show between X and OK how many words there are in the ticked files and
+    levels/groups. In 'Words to learn': how many are still to learn in the chosen
+    direction, out of every word there, learned ones too ('12 out of 40 words left').
+    In 'All Words': all of them ('40 words').
+    """
+    def ticked(words):
+        return words if level_list.get() == [ALL] else words[words["level"].isin(level_list.get())]
+
+    if SCOPES[scope()] == ALL_SHEET:
+        count = len(ticked(df_all))
+        count_label.config(text=f"{count} {'word' if count == 1 else 'words'}")
+        return
+    left, learn, archive = len(ticked(words_left(direction()))), ticked(df_learn), ticked(df_all)
+    # every word: those in words_to_learn, and those learned both ways that are only in
+    # words_to_learn_all (a word added by hand gets there only at the next start)
+    known = set(map(tuple, learn[[FILE_COLUMN] + KEY_COLS].to_numpy()))
+    total = len(learn) + sum(key not in known for key in map(tuple, archive[[FILE_COLUMN] + KEY_COLS].to_numpy()))
+    count_label.config(text=f"{left} out of {total} {'word' if total == 1 else 'words'} left")
 
 def flip_card():
     """Show the second side of the current word."""
@@ -355,6 +378,7 @@ def show_empty_state():
     canvas.itemconfig(canvas_image, image=front_img)
     set_card_text(title_text, word_text, "black")
     set_answer_buttons("disabled")
+    show_count()
 
 def get_word():
     """
@@ -841,6 +865,7 @@ def take_finished_saves():
             start_cards()
     elif not this_word(current_words()).any():
         get_word()
+    show_count()  # a failed save brings its word back; a word added by hand comes in
 
 def wait_for_saves():
     """Wait until every answer is saved, and take in the results."""
@@ -951,6 +976,10 @@ right_button.grid(row=3, column=1)
 wrong_image = load_image("wrong.png")
 wrong_button = Button(image=wrong_image, highlightthickness=0, command=lambda: answer(wrong_answer))
 wrong_button.grid(row=3, column=0)
+
+# How many words are left (see show_count): in the middle of the row of X and OK, between them
+count_label = Label(text="", font=COUNT_FONT, fg=COUNTDOWN_COLOR, bg=BACKGROUND_COLOR)
+count_label.grid(row=3, column=0, columnspan=2)
 
 nested_dict = {}
 books = {}        # source file -> its Google Sheet, for every ticked file that is loaded

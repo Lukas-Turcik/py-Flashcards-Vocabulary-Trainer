@@ -414,13 +414,14 @@ def slow_reads(*books, seconds=0.1):
 def watching_the_window(also=None):
     """
     Note how the window looks each time the app lets it draw itself while starting:
-    (shown, busy, texts on the card). also(window) runs then too.
+    (shown, busy, texts on the card and the counter below it). also(window) runs then too.
     """
     seen, update = [], tkinter.Misc.update
 
     def watched_update(self):
         canvas = next(w for w in self.winfo_children() if isinstance(w, tkinter.Canvas))
         texts = [canvas.itemcget(item, "text") for item in canvas.find_all() if canvas.type(item) == "text"]
+        texts += [w.cget("text") for w in self.winfo_children() if isinstance(w, tkinter.Label)]  # the counter
         seen.append((self.winfo_ismapped(), int(self.tk.call("tk", "busy", "status", self)), texts))
         if also:
             also(self)
@@ -1700,6 +1701,97 @@ def test_tick_list_all_box_escape_and_click_outside():
             box.invoke()
     levels.close()
     assert chosen_groups(app) == ["(all)"], chosen_groups(app)
+
+
+# ----------------------------------------------- the counter between X and OK ---
+
+def count(app):
+    return app["count_label"].cget("text")
+
+
+def test_counter_shows_the_words_left_in_the_ticked_levels():
+    app = start_app(book("flash_german", GROUPS, all_=GROUPS))
+    assert count(app) == "7 out of 7 words left", count(app)
+    choose_groups(app, "animals", "2")
+    assert count(app) == "4 out of 4 words left", count(app)
+    show(app, "cat", "animals")
+    app.ns["remove_word"]()                    # green OK: one less at once, before the save is done
+    assert count(app) == "3 out of 4 words left", count(app)
+    app["wait_for_saves"]()
+    assert count(app) == "3 out of 4 words left", count(app)
+    set_direction(app, T2F)                    # the other way, cat is still to learn
+    assert count(app) == "4 out of 4 words left", count(app)
+    show(app, "cat", "animals")
+    app["remove_word"]()                       # now learned both ways: it leaves words_to_learn ...
+    assert "cat" not in set(app["df_learn"]["foreign"])
+    assert count(app) == "3 out of 4 words left", count(app)   # ... but still counts in the total
+    choose_groups(app, "10")
+    assert count(app) == "1 out of 1 word left", count(app)
+
+
+def test_counter_total_takes_in_the_words_only_in_all_words():
+    app = start_app(book("flash_german", ["eins;one;1"], all_=GROUPS))   # 6 words learned both ways
+    assert count(app) == "1 out of 7 words left", count(app)
+    choose_groups(app, "1")
+    assert count(app) == "1 out of 1 word left", count(app)
+
+
+def test_counter_in_all_words_counts_every_word_and_stays():
+    app = start_app(book("flash_german", ["eins;one;1"], all_=GROUPS))
+    set_scope(app, "All Words")
+    assert count(app) == "7 words", count(app)
+    on_card(app, "cat", "macka", "animals")
+    app["remove_word"]()                       # OK in a review removes nothing
+    on_card(app, "red", "cervena", "Colors")
+    app["wrong_answer"]()                      # nor does X
+    assert count(app) == "7 words", count(app)
+    choose_groups(app, "Colors")
+    assert count(app) == "1 word", count(app)
+    set_scope(app, "Words to learn")           # red is to learn again, after the X
+    assert count(app) == "1 out of 1 word left", count(app)
+
+
+def test_counter_adds_up_the_ticked_files():
+    app, g, e = two_files()
+    assert count(app) == "4 out of 4 words left", count(app)
+    choose_groups(app, "animals")              # hund and cat, one from each file
+    assert count(app) == "2 out of 2 words left", count(app)
+    choose_files(app, "german")
+    assert count(app) == "1 out of 1 word left", count(app)
+
+
+def test_counter_reaches_zero_and_counts_a_failed_save_back():
+    g = book("flash_german", ["eins;one;1"], all_=["eins;one;1"])
+    app = start_app(g)
+    assert count(app) == "1 out of 1 word left", count(app)
+    g.tab("words_to_learn").fail = True
+    app["remove_word"]()                       # the save fails: the word is back
+    assert count(app) == "1 out of 1 word left", count(app)
+    g.tab("words_to_learn").fail = False
+    app["remove_word"]()
+    assert count(app) == "0 out of 1 word left", count(app)
+    assert card(app)[0] == "No words left to learn", card(app)
+
+
+def test_counter_total_takes_in_a_word_added_by_hand():
+    g = book("flash_german", ["eins;one;1"], all_=["eins;one;1"])
+    app = start_app(g)
+    edited_by_hand(g.tab("words_to_learn"), ["eins;one;1;;", "drei;three;1;;"])
+    show(app, "eins", "1")
+    app["remove_word"]()                       # the save brings in drei, not in words_to_learn_all yet
+    assert g.tab("words_to_learn_all").words() == ["eins;one;1"]
+    assert count(app) == "1 out of 2 words left", count(app)
+
+
+def test_counter_is_empty_while_the_words_load():
+    g = book("flash_german", ["eins;one;1"])
+    slow_reads(g)
+    with watching_the_window() as seen:
+        app = start_app(g)
+    while_loading = [texts for shown, busy, texts in seen if "Loading your words..." in texts]
+    assert while_loading and not any(t.endswith(("word", "words", "left")) for texts in while_loading
+                                     for t in texts), while_loading
+    assert count(app) == "1 out of 1 word left", count(app)
 
 
 def run_all():
