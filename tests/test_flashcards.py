@@ -1794,19 +1794,31 @@ def test_counter_total_takes_in_the_words_only_in_all_words():
     assert count(app) == "1 out of 1 word left", count(app)
 
 
-def test_counter_in_all_words_counts_every_word_and_stays():
+def test_counter_in_all_words_counts_the_words_not_drawn_yet():
     app = start_app(book("flash_german", ["eins;one;1"], all_=GROUPS))
     set_scope(app, "All Words")
-    assert count(app) == "7 words", count(app)
-    on_card(app, "cat", "macka", "animals")
-    app["remove_word"]()                       # OK in a review removes nothing
+    assert count(app) == "6 out of 7 words left", count(app)   # the card on show is drawn
+    app["remove_word"]()                       # OK: the next card
+    assert count(app) == "5 out of 7 words left", count(app)
     on_card(app, "red", "cervena", "Colors")
-    app["wrong_answer"]()                      # nor does X
-    assert count(app) == "7 words", count(app)
+    app["wrong_answer"]()                      # X as well
+    assert count(app) == "4 out of 7 words left", count(app)
+    set_direction(app, T2F)                    # the other way round, only the card on show is drawn
+    assert count(app) == "6 out of 7 words left", count(app)
     choose_groups(app, "Colors")
-    assert count(app) == "1 word", count(app)
-    set_scope(app, "Words to learn")           # red is to learn again, after the X
-    assert count(app) == "1 out of 1 word left", count(app)
+    assert count(app) == "0 out of 1 word left", count(app)
+    set_scope(app, "Words to learn")           # the X put red back Foreign -> Translation only, so
+    assert chosen_groups(app) == ["(all)"]     # Colors has nothing to learn this way: all levels
+    assert count(app) == "1 out of 7 words left", count(app)   # eins, of all 7 words
+
+
+def test_counter_in_all_words_starts_again_with_a_new_round():
+    app = start_app(book("flash_german", GROUPS, all_=GROUPS))
+    set_scope(app, "All Words")
+    next_cards(app, 6)
+    assert count(app) == "0 out of 7 words left", count(app)   # the last card of the round
+    next_cards(app, 1)
+    assert infos() and count(app) == "6 out of 7 words left", (infos(), count(app))
 
 
 def test_counter_adds_up_the_ticked_files():

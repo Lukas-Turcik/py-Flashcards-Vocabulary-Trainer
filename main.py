@@ -285,29 +285,31 @@ def show_front():
     """Show the first side of the current word and start the countdown, if one is set."""
     draw_side("front")
     start_countdown()
-    show_count()
     if SCOPES[scope()] == ALL_SHEET:
         reviewed.add(review_key(chosen_file, foreign, chosen_level))
+    show_count()
 
 def show_count():
     """
     Show between X and OK how many words there are in the ticked files and
-    levels/groups. In 'Words to learn': how many are still to learn in the chosen
-    direction, out of every word there, learned ones too ('12 out of 40 words left').
-    In 'All Words': all of them ('40 words').
+    levels/groups, and how many of them are left ('12 out of 40 words left'). In
+    'Words to learn': those still to learn in the chosen direction, out of every word
+    there, learned ones too. In 'All Words': those not drawn yet in this round (see
+    not_reviewed_yet; the card on show is drawn), out of all of them.
     """
     def ticked(words):
         return words if level_list.get() == [ALL] else words[words["level"].isin(level_list.get())]
 
     if SCOPES[scope()] == ALL_SHEET:
-        count = len(ticked(df_all))
-        count_label.config(text=f"{count} {'word' if count == 1 else 'words'}")
-        return
-    left, learn, archive = len(ticked(words_left(direction()))), ticked(df_learn), ticked(df_all)
-    # every word: those in words_to_learn, and those learned both ways that are only in
-    # words_to_learn_all (a word added by hand gets there only at the next start)
-    known = set(map(tuple, learn[[FILE_COLUMN] + KEY_COLS].to_numpy()))
-    total = len(learn) + sum(key not in known for key in map(tuple, archive[[FILE_COLUMN] + KEY_COLS].to_numpy()))
+        cards = ticked(df_all)[[FILE_COLUMN, "foreign", "level"]].itertuples(index=False, name=None)
+        drawn = [review_key(*card) in reviewed for card in cards]
+        left, total = drawn.count(False), len(drawn)
+    else:
+        left, learn, archive = len(ticked(words_left(direction()))), ticked(df_learn), ticked(df_all)
+        # every word: those in words_to_learn, and those learned both ways that are only in
+        # words_to_learn_all (a word added by hand gets there only at the next start)
+        known = set(map(tuple, learn[[FILE_COLUMN] + KEY_COLS].to_numpy()))
+        total = len(learn) + sum(key not in known for key in map(tuple, archive[[FILE_COLUMN] + KEY_COLS].to_numpy()))
     count_label.config(text=f"{left} out of {total} {'word' if total == 1 else 'words'} left")
 
 def flip_card():
